@@ -1,6 +1,6 @@
 # ГигаКлавиатура: контекст для агента
 
-Этот файл относится только к этому проекту. Текущая версия: 0.8.1. Это нативная Android-клавиатура на Java и `InputMethodService`, не веб-обёртка. Цель: русский и английский набор, свайп и локальная диктовка с вставкой в активное поле другого приложения. Android 8+ (API 26), target/compile SDK 35, APK для ARM64.
+Этот файл относится только к этому проекту. Текущая версия: 0.8.2. Это нативная Android-клавиатура на Java и `InputMethodService`, не веб-обёртка. Цель: русский и английский набор, свайп и локальная диктовка с вставкой в активное поле другого приложения. Android 8+ (API 26), target/compile SDK 35, APK для ARM64.
 
 ## Карта проекта
 
@@ -24,9 +24,9 @@
 ```bash
 ./scripts/test-typing.sh
 ./scripts/build.sh
-# out/gigaam-keyboard-0.8.1-preview-arm64.apk
+# out/gigaam-keyboard-0.8.2-preview-arm64.apk
 ./scripts/build.sh --release
-# out/gigaam-keyboard-0.8.1-release-arm64.apk
+# out/gigaam-keyboard-0.8.2-release-arm64.apk
 ```
 
 - ID финального выпуска: `com.dot.gigamin.stable`; тестовый ID: `com.dot.gigamin.preview`; предыдущие APK: `com.dot.gigamin` и `com.dot.gigaime`. Java-классы остаются в `com.dot.gigaime`. Для обновления финальной версии увеличь `versionCode` и сохрани ID и исходный ключ. Ключ вне проекта, на Mac пароль в Keychain; см. `README.md`. Скрипт проверяет отпечаток сертификата. `GigaKeyboard.ownDemo` сравнивает пакет редактора с пакетом запущенной клавиатуры. Не удаляй используемую клавиатуру и не очищай её данные ради теста: пропадут словарь и модель. Не коммить и не включай ключи или пароли в выпуск.
