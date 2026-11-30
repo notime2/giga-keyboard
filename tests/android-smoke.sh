@@ -24,7 +24,8 @@ PY
 }
 tap(){ local xy; dump; xy=$(pos "$1"); ad shell input tap $xy; }
 ad shell input keyevent 82
-ad install -r -g "$ROOT/out/gigaam-keyboard-0.8.0-preview-dev.apk"
+version=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' "$ROOT/app/src/main/AndroidManifest.xml")
+ad install -r -g "$ROOT/out/gigaam-keyboard-$version-preview-dev.apk"
 ad install -r "$ROOT/out/test-fixture.apk"
 ad shell settings put secure show_ime_with_hard_keyboard 1
 IME=com.dot.gigamin.preview/com.dot.gigaime.GigaKeyboard
