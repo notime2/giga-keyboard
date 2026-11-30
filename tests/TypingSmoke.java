@@ -1,0 +1,137 @@
+package com.dot.gigaime;
+
+import java.nio.file.*;
+import java.util.*;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+
+public final class TypingSmoke {
+    private static Map<Character, SwipeDecoder.Point> geometry(boolean russian) {
+        String[] rows = russian ? new String[]{"йцукенгшщзхъ","фывапролджэ","ячсмитьбю"}
+            : new String[]{"qwertyuiop","asdfghjkl","zxcvbnm"};
+        HashMap<Character, SwipeDecoder.Point> result = new HashMap<>();
+        for (int j=0;j<3;j++) {
+            String row = rows[j];
+            float cursor = j == 2 ? 1.3f : 0;
+            float total = row.length() + (j == 2 ? 2.6f : 0);
+            for (char c: row.toCharArray()) result.put(c, new SwipeDecoder.Point((cursor++ + .5f)*10/total, (j+.5f)*1.12f));
+        }
+        return result;
+    }
+    private static List<SwipeDecoder.Point> trace(String word, Map<Character, SwipeDecoder.Point> keys, boolean noisy) {
+        ArrayList<SwipeDecoder.Point> points = new ArrayList<>();
+        Random noise = new Random(42);
+        SwipeDecoder.Point last = null;
+        for (char c : word.toCharArray()) {
+            SwipeDecoder.Point p = keys.get(c == 'ё' ? 'е' : c);
+            if (p == last) continue;
+            if (last == null) points.add(p);
+            else for(int i=1;i<=9;i++) {
+                float t=i/9f;
+                float x = last.x*(1-t)+p.x*t + (noisy ? (noise.nextFloat()-.5f)*.14f : 0);
+                float y = last.y*(1-t)+p.y*t + (noisy ? (noise.nextFloat()-.5f)*.14f : 0);
+                points.add(new SwipeDecoder.Point(x,y));
+            }
+            last=p;
+        }
+        return points;
+    }
+    static void require(boolean ok, String what) { if (!ok) throw new AssertionError(what); }
+
+    private static DictionaryBackup readDictionary(String contents) throws IOException {
+        return DictionaryBackup.read(new ByteArrayInputStream(contents.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static void checkDictionaryBackup() throws IOException {
+        DictionaryBackup saved = new DictionaryBackup(Set.of("фдя", "ёж"), Set.of("zxqyx"));
+        ByteArrayOutputStream file = new ByteArrayOutputStream();
+        saved.write(file);
+        DictionaryBackup restored = DictionaryBackup.read(new ByteArrayInputStream(file.toByteArray()));
+        require(restored.ru.equals(saved.ru) && restored.en.equals(saved.en), "dictionary export/import preserves both languages");
+        String header = "GigaKeyboard dictionary 1\n";
+        DictionaryBackup additions = readDictionary(header + "ru\tЁЖ\r\nru\tёж\r\nen\tGIGATEST\r\nend\r\n");
+        DictionaryBackup merged = restored.merge(additions);
+        require(merged.ru.equals(saved.ru) && merged.en.equals(Set.of("zxqyx", "gigatest")),
+            "import preserves existing words, normalizes case and skips duplicates");
+        for (String invalid : List.of("not a dictionary", header + "ru\tёж\n", header + "en\tёж\nend\n",
+                header + "ru\t" + "я".repeat(WordLexicon.MAX + 1) + "\nend\n", header + "end\nextra")) {
+            try {
+                readDictionary(invalid);
+                throw new AssertionError("malformed or incomplete dictionary accepted");
+            } catch (IOException expected) {}
+        }
+        Set<String> full = new HashSet<>();
+        for (int i=0; i<WordLexicon.CAP; i++)
+            full.add("qa" + (char) ('a' + i/676) + (char) ('a' + i/26%26) + (char) ('a' + i%26));
+        DictionaryBackup atCapacity = new DictionaryBackup(saved.ru, full);
+        require(atCapacity.merge(additions) == null && atCapacity.en.size() == WordLexicon.CAP,
+            "import exceeding capacity is rejected as a whole");
+        System.out.println("Dictionary backup: round trip, merge, malformed files and capacity passed");
+    }
+
+    public static void main(String[] args) throws IOException {
+        for (boolean ru : new boolean[]{true,false}) {
+            Map<Character, SwipeDecoder.Point> keys = geometry(ru);
+            Path file = Path.of(args[0], ru ? "ru.txt" : "en.txt");
+            Path general = Path.of(args[0], ru ? "ru-aosp.txt" : "en-aosp.txt");
+            SwipeDecoder decoder = new SwipeDecoder(SwipeDecoder.merged(Files.newBufferedReader(file,StandardCharsets.UTF_8),
+                Files.newBufferedReader(general,StandardCharsets.UTF_8),ru),keys);
+            String[] cases = ru ? new String[]{"привет","почему","спасибо","клавиатура","работает"}
+                : new String[]{"hello","keyboard","because","good","thanks"};
+            for (String word : cases) {
+                for (boolean noisy : new boolean[]{false,true}) {
+                    List<SwipeDecoder.Point> sample=trace(word,keys,noisy);
+                    String[] ranked=decoder.rank(sample);
+                    String got = ranked.length==0 ? null : ranked[0];
+                    require(ranked.length<=3 && new HashSet<>(Arrays.asList(ranked)).size()==ranked.length,"no duplicate alternatives");
+                    require(Objects.equals(got,decoder.decode(sample)),"ranking preserves primary");
+                    require(word.equals(got), word+" -> "+got+" (noisy="+noisy+")");
+                }
+            }
+            String learned=ru ? "фдя":"zxqyx";
+            String[] personal=decoder.rank(trace(learned,keys,false),Set.of(learned));
+            require(personal.length>0 && learned.equals(personal[0]), "personal dictionary "+Arrays.toString(personal));
+            require(!Arrays.asList(decoder.rank(trace(learned,keys,false))).contains(learned),"personal words are not in the built-in data");
+            String shortWord=ru ? "да" : "go";
+            String coalesced=decoder.decode(List.of(keys.get(shortWord.charAt(0)), keys.get(shortWord.charAt(1))));
+            require(shortWord.equals(coalesced),"two-point gesture: "+shortWord+" -> "+coalesced);
+            require(decoder.decode(List.of(keys.values().iterator().next())) == null, "A tap must not become a swipe");
+            System.out.println((ru ? "RU" : "EN") + ": " + cases.length*2 + " clean/jittered gesture tests passed");
+        }
+        require(ModelSpec.MAX_SECONDS==60 && ModelSpec.RATE*ModelSpec.MAX_SECONDS==960000,"60 s at 16kHz");
+        require("Фдя".equals(WordLexicon.typedWord("я Фдя",true)),"Russian manual word");
+        require("apple".equals(WordLexicon.normalize("Apple",false)),"English case normalization");
+        require(WordLexicon.typedWord("1apple",false)==null,"words must not start in a numeric token");
+        System.out.println("60-second buffer and RU/EN personal dictionary passed");
+        checkDictionaryBackup();
+        for(String yes : new String[]{"я ","A ","1 ","» "}) require(SpaceRule.canPunctuate(yes), "punctuation expected "+yes);
+        for(String no : new String[]{""," ","  ",". ","! ","с.","\n "}) require(!SpaceRule.canPunctuate(no), "punctuation not expected "+no);
+        ShiftLatch shift=new ShiftLatch();
+        shift.tap(10,false); require(shift.upper(false)&&!shift.locked(),"one-shot Shift");
+        shift.tap(130,true); require(shift.locked(),"double Shift locks");
+        shift.typed(); require(shift.upper(false),"typing preserves Caps Lock");
+        shift.tap(600,true); require(shift.locked(),"first unlock tap keeps Caps Lock");
+        shift.tap(820,true); require(!shift.locked()&&!shift.upper(false),"double Shift unlocks");
+        shift.tap(1300,false);
+        shift.typed();
+        shift.tap(1400,false);
+        require(!shift.locked(),"letter resets double tap");
+        shift.tap(1800,true); require(!shift.locked(),"slow taps do not lock");
+        GlideMotion m=new GlideMotion(8);
+        m.down(10,10,'e',true); require(!m.update(15,11,'e'),"tap is no gesture");
+        require(!m.update(50,10,(char)0),"moving on empty space is no gesture");
+        require(m.update(50,10,'r'),"crossing onto another letter starts glide even on release");
+        require(m.update(60,20,(char)0),"glide persists across key gaps");
+        m.reset(); require(!m.update(50,10,'r'),"cancelled glide cannot resume");
+        m.down(15,15,'g',false); require(!m.update(40,30,'o'),"off switch rejects gesture");
+        m.down(15,15,'g',true); require(m.update(40,30,'o'),"two-letter swipe works");
+        String extra=String.join("",SymbolPages.EXTRA);
+        for(char c:new char[]{'₽','€','№','[',']','{','}','\\','—','…'}) {
+            boolean found=extra.indexOf(c)>=0;
+            for(char parent:extra.toCharArray()) found|=SymbolPages.alternatives(parent).indexOf(c)>=0;
+            require(found,"missing extra symbol "+c);
+        }
+        System.out.println("Caps Lock, gesture activation and symbols passed");
+        System.out.println("Double space eligibility passed");
+    }
+}

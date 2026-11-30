@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.dot.gigafixture" android:versionCode="1" android:versionName="1">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="32"/>
+    <instrumentation android:name=".ImeFlowTest" android:targetPackage="com.dot.gigafixture"/>
+    <application android:label="IME test fixture" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name=".FixtureActivity" android:exported="true"/>
+    </application>
+</manifest>

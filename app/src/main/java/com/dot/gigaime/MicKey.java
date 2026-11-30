@@ -1,0 +1,93 @@
+package com.dot.gigaime;
+
+import android.animation.ValueAnimator;
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+
+/** Native key, with a separate status lamp so the background never covers it. */
+final class MicKey extends FrameLayout {
+    private final ImageView iconView;
+    private final View lamp;
+    private final GradientDrawable lens=new GradientDrawable();
+    private final MicIcon icon=new MicIcon();
+    private ValueAnimator animation;
+    private float lit;
+    private int state;
+
+    private int px(float dp) { return Math.round(dp*getResources().getDisplayMetrics().density); }
+    MicKey(Context context) {
+        super(context);
+        iconView=new ImageView(context); iconView.setImageDrawable(icon);
+        iconView.setScaleType(ImageView.ScaleType.FIT_XY);
+        iconView.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        addView(iconView,new LayoutParams(px(23),px(23),Gravity.CENTER));
+        lamp=new View(context);
+        lens.setShape(GradientDrawable.OVAL); lamp.setBackground(lens);
+        lamp.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LayoutParams p=new LayoutParams(px(8),px(8),Gravity.RIGHT|Gravity.BOTTOM);
+        p.rightMargin=px(5); p.bottomMargin=px(5);
+        addView(lamp,p); renderLamp(0);
+    }
+    void setState(int next) {
+        boolean changed=(state!=0)!=(next!=0);
+        state=next; icon.invalidateSelf();
+        if(!changed) return;
+        if(animation!=null) animation.cancel();
+        float end=next!=0 ? 1 : 0;
+        if(!ValueAnimator.areAnimatorsEnabled() || !isLaidOut()) {
+            renderLamp(end); return;
+        }
+        animation=ValueAnimator.ofFloat(lit,end);
+        animation.setDuration(220);
+        animation.addUpdateListener(a->renderLamp((float)a.getAnimatedValue()));
+        animation.start();
+    }
+    private void renderLamp(float t) {
+        lit=t;
+        int r=(int)(143+40*t),g=(int)(151+87*t),b=(int)(168-19*t);
+        lens.setColor(0xFF000000 | r<<16 | g<<8 | b);
+        lens.setStroke(Math.max(1,px(.75f)), t>.35f ? 0xFF548A43 : 0xFF596580);
+        lamp.invalidate();
+    }
+    @Override protected void onDetachedFromWindow() {
+        if(animation!=null) animation.cancel();
+        super.onDetachedFromWindow();
+    }
+
+    private final class MicIcon extends Drawable {
+        private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        @Override public void draw(Canvas canvas) {
+            Rect bounds=getBounds();
+            int stack=canvas.save();
+            canvas.translate(bounds.exactCenterX(),bounds.exactCenterY());
+            canvas.scale(bounds.width()/23f,bounds.height()/23f);
+            paint.setColor(isEnabled()?0xFF18223C:0xFF657083);
+            paint.setStyle(Paint.Style.FILL);
+            if(state==VoiceIndicator.RECORDING) {
+                canvas.drawRoundRect(-6,-6,6,6,2,2,paint);
+            } else if(state==VoiceIndicator.DECODING) {
+                paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(1.6f); paint.setStrokeCap(Paint.Cap.ROUND);
+                canvas.drawArc(-6,-6,6,6,-90,255,false,paint);
+            } else {
+                canvas.drawRoundRect(-3.2f,-9,3.2f,2.5f,3.2f,3.2f,paint);
+                paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(1.6f); paint.setStrokeCap(Paint.Cap.ROUND);
+                canvas.drawArc(-6,-5,6,6,0,180,false,paint);
+                canvas.drawLine(0,6,0,9,paint); canvas.drawLine(-3,9,3,9,paint);
+            }
+            canvas.restoreToCount(stack);
+        }
+        @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
+        @Override public void setColorFilter(ColorFilter filter) { paint.setColorFilter(filter); }
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+}

@@ -1,0 +1,7 @@
+.DS_Store
+.build-cache/
+out/
+*.pkcs12
+*.p12
+*.apk
+local.properties
