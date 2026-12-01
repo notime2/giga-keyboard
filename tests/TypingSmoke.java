@@ -51,22 +51,48 @@ public final class TypingSmoke {
         String header = "GigaKeyboard dictionary 1\n";
         DictionaryBackup additions = readDictionary(header + "ru\tЁЖ\r\nru\tёж\r\nen\tGIGATEST\r\nend\r\n");
         DictionaryBackup merged = restored.merge(additions);
-        require(merged.ru.equals(saved.ru) && merged.en.equals(Set.of("zxqyx", "gigatest")),
+        require(merged.ru.equals(saved.ru) && merged.en.equals(WordTable.ofStrings(Set.of("zxqyx", "gigatest"))),
             "import preserves existing words, normalizes case and skips duplicates");
+        DictionaryBackup weighted = readDictionary(header + "ru\tфдя\t1\nru\tёлочка\t58\nen\tzxqyx\t25000\nen\tmanualword\nend\n");
+        require(weighted.ru.weightOf("фдя") == 1 && weighted.ru.weightOf("ёлочка") == 58
+            && weighted.en.weightOf("zxqyx") == 25000 && weighted.en.weightOf("manualword") == WordLexicon.MANUAL_WEIGHT,
+            "weighted 3-column import parses weights and defaults 2-column entries to MANUAL_WEIGHT");
+        ByteArrayOutputStream weightedFile = new ByteArrayOutputStream();
+        weighted.write(weightedFile);
+        String exportedText = weightedFile.toString(StandardCharsets.UTF_8);
+        require(exportedText.contains("ru\tфдя\t1\n") && exportedText.contains("en\tmanualword\n")
+            && !exportedText.contains("en\tmanualword\t"),
+            "export preserves custom weights and omits default manual weight");
+        DictionaryBackup weightedRestored = DictionaryBackup.read(new ByteArrayInputStream(weightedFile.toByteArray()));
+        require(weightedRestored.ru.equals(weighted.ru) && weightedRestored.en.equals(weighted.en),
+            "weighted dictionary export/import round-trips identically");
+        DictionaryBackup mergedWeights = saved.merge(weighted);
+        require(mergedWeights.ru.weightOf("фдя") == WordLexicon.MANUAL_WEIGHT
+            && mergedWeights.ru.weightOf("ёлочка") == 58
+            && mergedWeights.en.weightOf("zxqyx") == 25000,
+            "merge retains maximum weight per word");
         for (String invalid : List.of("not a dictionary", header + "ru\tёж\n", header + "en\tёж\nend\n",
-                header + "ru\t" + "я".repeat(WordLexicon.MAX + 1) + "\nend\n", header + "end\nextra")) {
+                header + "ru\t" + "я".repeat(WordLexicon.MAX + 1) + "\nend\n", header + "end\nextra",
+                header + "ru\tёж\t0\nend\n", header + "ru\tёж\t-5\nend\n",
+                header + "ru\tёж\tabc\nend\n", header + "ru\tёж\t1\textra\nend\n",
+                header + "ru\tёж\t" + (WordLexicon.MAX_WEIGHT + 1) + "\nend\n")) {
             try {
                 readDictionary(invalid);
-                throw new AssertionError("malformed or incomplete dictionary accepted");
+                throw new AssertionError("malformed or incomplete dictionary accepted: " + invalid);
             } catch (IOException expected) {}
         }
-        Set<String> full = new HashSet<>();
-        for (int i=0; i<WordLexicon.CAP; i++)
-            full.add("qa" + (char) ('a' + i/676) + (char) ('a' + i/26%26) + (char) ('a' + i%26));
-        DictionaryBackup atCapacity = new DictionaryBackup(saved.ru, full);
+        WordTable.Builder full = new WordTable.Builder(WordLexicon.CAP);
+        char[] buf = new char[6];
+        buf[0] = 'q';
+        for (int i = 0; i < WordLexicon.CAP; i++) {
+            int n = i;
+            for (int p = 5; p >= 1; p--) { buf[p] = (char) ('a' + (n % 26)); n /= 26; }
+            full.putMax(new String(buf), 1);
+        }
+        DictionaryBackup atCapacity = new DictionaryBackup(saved.ru, full.build());
         require(atCapacity.merge(additions) == null && atCapacity.en.size() == WordLexicon.CAP,
             "import exceeding capacity is rejected as a whole");
-        System.out.println("Dictionary backup: round trip, merge, malformed files and capacity passed");
+        System.out.println("Dictionary backup: round trip, weights, merge, malformed files and capacity passed");
     }
 
     public static void main(String[] args) throws IOException {
@@ -74,10 +100,16 @@ public final class TypingSmoke {
             Map<Character, SwipeDecoder.Point> keys = geometry(ru);
             Path file = Path.of(args[0], ru ? "ru.txt" : "en.txt");
             Path general = Path.of(args[0], ru ? "ru-aosp.txt" : "en-aosp.txt");
-            SwipeDecoder decoder = new SwipeDecoder(SwipeDecoder.merged(Files.newBufferedReader(file,StandardCharsets.UTF_8),
-                Files.newBufferedReader(general,StandardCharsets.UTF_8),ru),keys);
-            String[] cases = ru ? new String[]{"привет","почему","спасибо","клавиатура","работает"}
-                : new String[]{"hello","keyboard","because","good","thanks"};
+            WordTable table = SwipeDecoder.mergedTable(Files.newBufferedReader(file, StandardCharsets.UTF_8),
+                Files.newBufferedReader(general, StandardCharsets.UTF_8), ru);
+            require(table.size() >= (ru ? 290_000 : 130_000),
+                (ru ? "RU" : "EN") + " embedded lexicon unexpectedly small: " + table.size());
+            SwipeDecoder decoder = new SwipeDecoder(table, keys);
+            List<SwipeDecoder.Entry> mergedList = SwipeDecoder.merged(Files.newBufferedReader(file, StandardCharsets.UTF_8),
+                Files.newBufferedReader(general, StandardCharsets.UTF_8), ru);
+            require(mergedList.size() == table.size(), "merged() and mergedTable() counts match");
+            String[] cases = ru ? new String[]{"привет","почему","спасибо","клавиатура","работает","программирование"}
+                : new String[]{"hello","keyboard","because","good","thanks","algorithm","extraordinary"};
             for (String word : cases) {
                 for (boolean noisy : new boolean[]{false,true}) {
                     List<SwipeDecoder.Point> sample=trace(word,keys,noisy);
@@ -88,11 +120,23 @@ public final class TypingSmoke {
                     require(word.equals(got), word+" -> "+got+" (noisy="+noisy+")");
                 }
             }
+            String taboo = ru ? "автохуйней" : "bullshits";
+            require(taboo.equals(decoder.decode(trace(taboo, keys, false))),
+                "embedded f=0 word matches on direct swipe: " + taboo);
             String learned=ru ? "фдя":"zxqyx";
             String[] personal=decoder.rank(trace(learned,keys,false),Set.of(learned));
             require(personal.length>0 && learned.equals(personal[0]), "personal dictionary "+Arrays.toString(personal));
             require(!Arrays.asList(decoder.rank(trace(learned,keys,false))).contains(learned),"personal words are not in the built-in data");
+            WordTable.Builder lowWeight=new WordTable.Builder();
+            String stretched=ru ? "даааа" : "goooo";
+            lowWeight.putMax(learned,1);
+            lowWeight.putMax(stretched,1);
+            WordTable customLow=lowWeight.build();
+            String[] directLow=decoder.rank(trace(learned,keys,false),customLow,WordTable.EMPTY);
+            require(directLow.length>0 && learned.equals(directLow[0]),"low-weight word matches direct swipe: "+Arrays.toString(directLow));
             String shortWord=ru ? "да" : "go";
+            String[] normalOverLow=decoder.rank(List.of(keys.get(shortWord.charAt(0)),keys.get(shortWord.charAt(1))),customLow,WordTable.EMPTY);
+            require(normalOverLow.length>0 && shortWord.equals(normalOverLow[0]),"normal word beats weight=1 collision: "+Arrays.toString(normalOverLow));
             String coalesced=decoder.decode(List.of(keys.get(shortWord.charAt(0)), keys.get(shortWord.charAt(1))));
             require(shortWord.equals(coalesced),"two-point gesture: "+shortWord+" -> "+coalesced);
             require(decoder.decode(List.of(keys.values().iterator().next())) == null, "A tap must not become a swipe");

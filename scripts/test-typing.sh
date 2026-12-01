@@ -3,5 +3,5 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 MAIN="$ROOT/app/src/main"
-javac --release 11 -encoding UTF-8 -d "$WORK" "$MAIN"/java/com/dot/gigaime/{SwipeDecoder,SpaceRule,ShiftLatch,GlideMotion,SymbolPages,WordLexicon,DictionaryBackup,ModelSpec}.java "$ROOT/tests/TypingSmoke.java"
+javac --release 11 -encoding UTF-8 -d "$WORK" "$MAIN"/java/com/dot/gigaime/{SwipeDecoder,SpaceRule,ShiftLatch,GlideMotion,SymbolPages,WordLexicon,WordTable,DictionaryBackup,ModelSpec}.java "$ROOT/tests/TypingSmoke.java"
 java -cp "$WORK" com.dot.gigaime.TypingSmoke "$MAIN/assets/dictionaries"

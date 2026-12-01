@@ -4,16 +4,15 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.Reader;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Arrays;
 import java.util.PriorityQueue;
-import java.util.Comparator;
 import java.util.Set;
-import java.util.Collections;
 
 final class SwipeDecoder {
     static final class Point {
@@ -29,170 +28,498 @@ final class SwipeDecoder {
     }
 
     private static final int STEPS = 20;
-    private static final class Template {
-        final Entry entry;
-        final Point start, end;
-        final float[] shape;
-        final float length;
-        Template(Entry entry, List<Point> path) {
-            this.entry = entry; start = path.get(0); end = path.get(path.size() - 1);
-            length = length(path);
-            Point[] sampled = resample(path,length);
-            shape = new float[STEPS*2];
-            for (int i=0;i<STEPS;i++) { shape[i*2]=sampled[i].x; shape[i*2+1]=sampled[i].y; }
+
+    private static final class KeyGeometry {
+        final int keyCount;
+        final float[] keyX, keyY, keyDist;
+        final int[] charToKey = new int[1106];
+
+        KeyGeometry(Map<Character, Point> keys) {
+            Arrays.fill(charToKey, -1);
+            List<Character> chars = new ArrayList<>(keys.keySet());
+            Collections.sort(chars);
+            keyCount = chars.size();
+            keyX = new float[keyCount];
+            keyY = new float[keyCount];
+            for (int i = 0; i < keyCount; i++) {
+                char ch = chars.get(i);
+                Point p = keys.get(ch);
+                keyX[i] = p.x;
+                keyY[i] = p.y;
+                if (ch < charToKey.length) charToKey[ch] = i;
+            }
+            if ('е' < charToKey.length && charToKey['е'] >= 0) charToKey['ё'] = charToKey['е'];
+            keyDist = new float[keyCount * keyCount];
+            for (int i = 0; i < keyCount; i++) {
+                for (int j = 0; j < keyCount; j++) {
+                    float dx = keyX[i] - keyX[j], dy = keyY[i] - keyY[j];
+                    keyDist[i * keyCount + j] = (float) Math.sqrt(dx * dx + dy * dy);
+                }
+            }
         }
     }
 
-    final List<Template> templates = new ArrayList<>();
-    private final Map<Character, Point> keys;
+    private static final class BucketIndex {
+        final KeyGeometry geom;
+        final String[] words;
+        final float[] freqBonus, pathLen;
+        final byte[] pathKeys;
+        final int[] pathOffsets, bucketHead, nextInBucket;
+
+        private BucketIndex(KeyGeometry geom, String[] words, float[] freqBonus, float[] pathLen,
+                            byte[] pathKeys, int[] pathOffsets, int[] bucketHead, int[] nextInBucket) {
+            this.geom = geom;
+            this.words = words;
+            this.freqBonus = freqBonus;
+            this.pathLen = pathLen;
+            this.pathKeys = pathKeys;
+            this.pathOffsets = pathOffsets;
+            this.bucketHead = bucketHead;
+            this.nextInBucket = nextInBucket;
+        }
+
+        private static final class Builder {
+            final KeyGeometry geom;
+            String[] words;
+            float[] freqBonus, pathLen;
+            int[] pathOffsets, bucketHead, nextInBucket;
+            byte[] pathKeys;
+            int[] tempKeys = new int[64];
+            int n, pPos;
+
+            Builder(KeyGeometry geom, int capacity) {
+                this.geom = geom;
+                int cap = Math.max(16, capacity);
+                words = new String[cap];
+                freqBonus = new float[cap];
+                pathLen = new float[cap];
+                pathOffsets = new int[cap + 1];
+                nextInBucket = new int[cap];
+                pathKeys = new byte[Math.max(64, cap * 8)];
+                bucketHead = new int[geom.keyCount * geom.keyCount];
+                Arrays.fill(bucketHead, -1);
+            }
+
+            boolean add(String word, int count) {
+                if (geom.keyCount == 0 || word == null) return false;
+                int wlen = word.length(), m = 0;
+                int[] charToKey = geom.charToKey;
+                float[] keyX = geom.keyX, keyY = geom.keyY;
+                for (int i = 0; i < wlen; i++) {
+                    char c = word.charAt(i);
+                    int k = c < charToKey.length ? charToKey[c] : -1;
+                    if (k < 0) return false;
+                    if (m == 0) {
+                        tempKeys[m++] = k;
+                    } else {
+                        int prev = tempKeys[m - 1];
+                        float dx = keyX[prev] - keyX[k], dy = keyY[prev] - keyY[k];
+                        if (dx * dx + dy * dy > .0001f) {
+                            if (m == tempKeys.length) tempKeys = Arrays.copyOf(tempKeys, m * 2);
+                            tempKeys[m++] = k;
+                        }
+                    }
+                }
+                if (m < 2) return false;
+                if (n == words.length) {
+                    int nextCap = words.length * 2;
+                    words = Arrays.copyOf(words, nextCap);
+                    freqBonus = Arrays.copyOf(freqBonus, nextCap);
+                    pathLen = Arrays.copyOf(pathLen, nextCap);
+                    pathOffsets = Arrays.copyOf(pathOffsets, nextCap + 1);
+                    nextInBucket = Arrays.copyOf(nextInBucket, nextCap);
+                }
+                if (pPos + m > pathKeys.length) {
+                    pathKeys = Arrays.copyOf(pathKeys, Math.max(pathKeys.length * 2, pPos + m));
+                }
+                int kc = geom.keyCount;
+                float[] keyDist = geom.keyDist;
+                float len = 0;
+                for (int i = 0; i < m; i++) {
+                    pathKeys[pPos + i] = (byte) tempKeys[i];
+                    if (i > 0) len += keyDist[tempKeys[i - 1] * kc + tempKeys[i]];
+                }
+                words[n] = word;
+                freqBonus[n] = Math.min(.20f, .011f * (float) Math.log1p(count));
+                pathLen[n] = len;
+                pathOffsets[n] = pPos;
+                pPos += m;
+                pathOffsets[n + 1] = pPos;
+                int bucket = tempKeys[0] * kc + tempKeys[m - 1];
+                nextInBucket[n] = bucketHead[bucket];
+                bucketHead[bucket] = n;
+                n++;
+                return true;
+            }
+
+            BucketIndex build() {
+                if (n == 0) return null;
+                return new BucketIndex(
+                    geom,
+                    n == words.length ? words : Arrays.copyOf(words, n),
+                    n == freqBonus.length ? freqBonus : Arrays.copyOf(freqBonus, n),
+                    n == pathLen.length ? pathLen : Arrays.copyOf(pathLen, n),
+                    pPos == pathKeys.length ? pathKeys : Arrays.copyOf(pathKeys, pPos),
+                    n + 1 == pathOffsets.length ? pathOffsets : Arrays.copyOf(pathOffsets, n + 1),
+                    bucketHead,
+                    n == nextInBucket.length ? nextInBucket : Arrays.copyOf(nextInBucket, n)
+                );
+            }
+        }
+
+        static BucketIndex fromEntries(KeyGeometry geom, List<Entry> entries, WordTable.Builder acceptedWeights) {
+            Builder b = new Builder(geom, entries.size());
+            for (int i = 0, sz = entries.size(); i < sz; i++) {
+                Entry e = entries.get(i);
+                if (b.add(e.word, e.count) && e.count > 0) acceptedWeights.putMax(e.word, e.count);
+            }
+            return b.build();
+        }
+
+        static BucketIndex fromTable(KeyGeometry geom, WordTable source, WordTable skipIfBetter) {
+            if (source == null || source.isEmpty() || geom.keyCount == 0) return null;
+            Builder b = new Builder(geom, source.size());
+            String[] keys = source.keys;
+            int[] weights = source.weights;
+            for (int i = 0; i < keys.length; i++) {
+                String w = keys[i];
+                if (w == null) continue;
+                int weight = weights[i];
+                if (skipIfBetter != null && skipIfBetter.weightOf(w) >= weight) continue;
+                b.add(w, weight);
+            }
+            return b.build();
+        }
+
+        void resampleWord(int idx, float[] outShape) {
+            int start = pathOffsets[idx], end = pathOffsets[idx + 1], m = end - start;
+            float[] keyX = geom.keyX, keyY = geom.keyY, keyDist = geom.keyDist;
+            int kc = geom.keyCount;
+            int k0 = pathKeys[start] & 0xFF, kLast = pathKeys[end - 1] & 0xFF;
+            outShape[0] = keyX[k0];
+            outShape[1] = keyY[k0];
+            outShape[(STEPS - 1) * 2] = keyX[kLast];
+            outShape[(STEPS - 1) * 2 + 1] = keyY[kLast];
+            float totalLen = pathLen[idx];
+            int seg = 1;
+            float prefix = 0;
+            int ka = k0, kb = pathKeys[start + 1] & 0xFF;
+            float d = keyDist[ka * kc + kb];
+            for (int i = 1; i < STEPS - 1; i++) {
+                float target = totalLen * i / (STEPS - 1);
+                while (seg < m - 1 && (prefix + d < target || d == 0)) {
+                    prefix += d;
+                    seg++;
+                    ka = kb;
+                    kb = pathKeys[start + seg] & 0xFF;
+                    d = keyDist[ka * kc + kb];
+                }
+                float f = d == 0 ? 0 : Math.max(0, Math.min(1, (target - prefix) / d));
+                outShape[i * 2] = keyX[ka] + (keyX[kb] - keyX[ka]) * f;
+                outShape[i * 2 + 1] = keyY[ka] + (keyY[kb] - keyY[ka]) * f;
+            }
+        }
+    }
+
+    private static final class CustomSnapshot {
+        final WordTable base, added;
+        final BucketIndex baseIndex, addedIndex;
+        CustomSnapshot(WordTable base, BucketIndex baseIndex, WordTable added, BucketIndex addedIndex) {
+            this.base = base;
+            this.baseIndex = baseIndex;
+            this.added = added;
+            this.addedIndex = addedIndex;
+        }
+    }
+
+    private final KeyGeometry geom;
+    private final BucketIndex baseIndex;
+    private final WordTable builtInWeights;
+    private volatile CustomSnapshot custom = new CustomSnapshot(WordTable.EMPTY, null, WordTable.EMPTY, null);
+    private Set<String> cachedSet;
+    private WordTable cachedSetTable = WordTable.EMPTY;
 
     SwipeDecoder(List<Entry> entries, Map<Character, Point> keys) {
-        this.keys = new HashMap<>(keys);
-        for(Entry e:entries) {
-            Template item=template(e);
-            if(item!=null) templates.add(item);
+        this.geom = new KeyGeometry(keys);
+        WordTable.Builder wb = new WordTable.Builder(entries.size());
+        this.baseIndex = BucketIndex.fromEntries(geom, entries, wb);
+        this.builtInWeights = wb.build();
+    }
+
+    SwipeDecoder(WordTable builtIn, Map<Character, Point> keys) {
+        this.geom = new KeyGeometry(keys);
+        this.builtInWeights = builtIn == null ? WordTable.EMPTY : builtIn;
+        this.baseIndex = BucketIndex.fromTable(geom, this.builtInWeights, null);
+    }
+
+    boolean isPrepared(WordTable customBase, WordTable customAdded) {
+        WordTable base = customBase == null ? WordTable.EMPTY : customBase;
+        WordTable added = customAdded == null ? WordTable.EMPTY : customAdded;
+        CustomSnapshot s = custom;
+        return s.base == base && (s.added == added || added.size() <= 64);
+    }
+
+    CustomSnapshot prepare(WordTable customBase, WordTable customAdded) {
+        WordTable base = customBase == null ? WordTable.EMPTY : customBase;
+        WordTable added = customAdded == null ? WordTable.EMPTY : customAdded;
+        CustomSnapshot s = custom;
+        if (s.base == base && s.added == added) return s;
+        synchronized (this) {
+            s = custom;
+            if (s.base == base && s.added == added) return s;
+            BucketIndex bi = s.base == base ? s.baseIndex
+                : BucketIndex.fromTable(geom, base, builtInWeights);
+            BucketIndex ai = s.added == added ? s.addedIndex
+                : BucketIndex.fromTable(geom, added, builtInWeights);
+            s = new CustomSnapshot(base, bi, added, ai);
+            custom = s;
+            return s;
         }
     }
-    private Template template(Entry entry) {
-        ArrayList<Point> points=new ArrayList<>();
-        for(char ch:entry.word.toCharArray()) {
-            Point p=keys.get(ch=='ё' ? 'е' : ch);
-            if(p==null) return null;
-            if(points.isEmpty() || points.get(points.size()-1).sq(p)>.0001f) points.add(p);
+
+    private synchronized WordTable tableForSet(Set<String> words) {
+        if (words == null || words.isEmpty()) return WordTable.EMPTY;
+        if (cachedSet != words) {
+            cachedSetTable = WordTable.ofStrings(words);
+            cachedSet = words;
         }
-        return points.size()<2 ? null : new Template(entry,points);
-    }
-    private Set<String> personal=Collections.emptySet();
-    private List<Template> additional=Collections.emptyList();
-    private synchronized List<Template> custom(Set<String> words) {
-        if(personal!=words) {
-            List<Template> next=new ArrayList<>();
-            for(String w:words) {
-                Template item=template(new Entry(w,15000));
-                if(item!=null) next.add(item);
-            }
-            personal=words; additional=next;
-        }
-        return additional;
+        return cachedSetTable;
     }
 
     static List<Entry> read(Reader source, boolean russian, int limit) throws IOException {
         List<Entry> entries = new ArrayList<>();
-        try (BufferedReader br = new BufferedReader(source)) {
+        try (BufferedReader br = new BufferedReader(source, 32768)) {
             String line;
             while ((line = br.readLine()) != null && entries.size() < limit) {
                 int split = line.lastIndexOf(' ');
-                if (split < 2 || split > 24) continue;
+                if (split < 2 || split > WordLexicon.MAX) continue;
                 String word = line.substring(0, split).toLowerCase(Locale.ROOT);
                 boolean valid = true;
-                for (int i=0; i<word.length(); i++) {
+                for (int i = 0; i < word.length(); i++) {
                     char c = word.charAt(i);
                     if (!(russian ? ((c >= 'а' && c <= 'я') || c == 'ё') : (c >= 'a' && c <= 'z'))) {
                         valid = false; break;
                     }
                 }
                 if (!valid) continue;
-                try { entries.add(new Entry(word, Integer.parseInt(line.substring(split + 1).trim()))); }
-                catch (NumberFormatException ignored) { }
+                int count = parsePositiveInt(line, split + 1);
+                if (count > 0) entries.add(new Entry(word, count));
             }
         }
         return entries;
     }
 
     static List<Entry> merged(Reader conversations, Reader general, boolean russian) throws IOException {
-        Map<String,Entry> result = new LinkedHashMap<>();
-        for (Entry e : read(conversations, russian, 32000)) result.putIfAbsent(e.word,e);
-        for (Entry e : read(general, russian, 35000)) result.putIfAbsent(e.word,e);
+        Map<String, Entry> result = new LinkedHashMap<>();
+        for (Entry e : read(conversations, russian, 32000)) {
+            Entry prev = result.get(e.word);
+            if (prev == null || e.count > prev.count) result.put(e.word, e);
+        }
+        for (Entry e : read(general, russian, WordLexicon.CAP)) {
+            Entry prev = result.get(e.word);
+            if (prev == null || e.count > prev.count) result.put(e.word, e);
+        }
         return new ArrayList<>(result.values());
     }
 
+    static WordTable mergedTable(Reader conversations, Reader general, boolean russian) throws IOException {
+        WordTable.Builder out = new WordTable.Builder(131072);
+        readInto(conversations, russian, 32000, out);
+        readInto(general, russian, WordLexicon.CAP, out);
+        return out.build();
+    }
+
+    private static void readInto(Reader source, boolean russian, int limit, WordTable.Builder out) throws IOException {
+        int accepted = 0;
+        try (BufferedReader br = new BufferedReader(source, 32768)) {
+            String line;
+            while ((line = br.readLine()) != null && accepted < limit) {
+                int split = line.lastIndexOf(' ');
+                if (split < 2 || split > WordLexicon.MAX) continue;
+                boolean upper = false, valid = true;
+                for (int i = 0; i < split; i++) {
+                    char c = line.charAt(i);
+                    if (russian ? ((c >= 'а' && c <= 'я') || c == 'ё') : (c >= 'a' && c <= 'z')) continue;
+                    if (russian ? ((c >= 'А' && c <= 'Я') || c == 'Ё') : (c >= 'A' && c <= 'Z')) { upper = true; continue; }
+                    valid = false; break;
+                }
+                if (!valid) continue;
+                int count = parsePositiveInt(line, split + 1);
+                if (count <= 0) continue;
+                String word = line.substring(0, split);
+                if (upper) word = word.toLowerCase(Locale.ROOT);
+                out.putMax(word, count);
+                accepted++;
+            }
+        }
+    }
+
+    private static int parsePositiveInt(String line, int start) {
+        int end = line.length();
+        while (start < end && line.charAt(start) <= ' ') start++;
+        while (end > start && line.charAt(end - 1) <= ' ') end--;
+        if (start >= end) return -1;
+        long value = 0;
+        for (int i = start; i < end; i++) {
+            char c = line.charAt(i);
+            if (c < '0' || c > '9') return -1;
+            value = value * 10 + (c - '0');
+            if (value > Integer.MAX_VALUE) return Integer.MAX_VALUE;
+        }
+        return (int) value;
+    }
+
     private static final class Match {
-        final Template template;
+        final BucketIndex index;
+        final int idx;
         final float approximate, anchor, lengthPenalty, frequency;
-        Match(Template template,float approximate,float anchor,float lengthPenalty,float frequency) {
-            this.template=template; this.approximate=approximate; this.anchor=anchor;
-            this.lengthPenalty=lengthPenalty; this.frequency=frequency;
+        Match(BucketIndex index, int idx, float approximate, float anchor, float lengthPenalty, float frequency) {
+            this.index = index;
+            this.idx = idx;
+            this.approximate = approximate;
+            this.anchor = anchor;
+            this.lengthPenalty = lengthPenalty;
+            this.frequency = frequency;
         }
     }
+
     String decode(List<Point> trace) {
-        String[] ranked=rank(trace);
-        return ranked.length==0 ? null : ranked[0];
+        String[] ranked = rank(trace);
+        return ranked.length == 0 ? null : ranked[0];
     }
-    String[] rank(List<Point> trace) { return rank(trace,Collections.emptySet()); }
-    String[] rank(List<Point> trace,Set<String> wordsInDictionary) {
-        if (trace.size()<2) return new String[0];
-        float tracedLength=length(trace);
-        if(tracedLength<.52f) return new String[0];
-        Point[] observed=resample(trace,tracedLength);
-        Point first=observed[0], last=observed[STEPS-1];
-        final int shortlistSize=32;
-        PriorityQueue<Match> shortlist=new PriorityQueue<>(shortlistSize,
+
+    String[] rank(List<Point> trace) {
+        return rank(trace, WordTable.EMPTY, WordTable.EMPTY);
+    }
+
+    String[] rank(List<Point> trace, Set<String> wordsInDictionary) {
+        if (wordsInDictionary == null || wordsInDictionary.isEmpty()) {
+            return rank(trace, WordTable.EMPTY, WordTable.EMPTY);
+        }
+        return rank(trace, WordTable.EMPTY, tableForSet(wordsInDictionary));
+    }
+
+    String[] rank(List<Point> trace, WordTable customBase, WordTable customAdded) {
+        if (trace.size() < 2 || geom.keyCount == 0) return new String[0];
+        float tracedLength = length(trace);
+        if (tracedLength < .52f) return new String[0];
+        Point[] observed = resample(trace, tracedLength);
+        Point first = observed[0], last = observed[STEPS - 1];
+        int kc = geom.keyCount;
+        float[] startSq = new float[kc], endSq = new float[kc];
+        int[] validStarts = new int[kc], validEnds = new int[kc];
+        int ns = 0, ne = 0;
+        for (int k = 0; k < kc; k++) {
+            float dx0 = geom.keyX[k] - first.x, dy0 = geom.keyY[k] - first.y;
+            float a = dx0 * dx0 + dy0 * dy0;
+            startSq[k] = a;
+            if (!(a > 2.12f)) validStarts[ns++] = k;
+            float dx1 = geom.keyX[k] - last.x, dy1 = geom.keyY[k] - last.y;
+            float b = dx1 * dx1 + dy1 * dy1;
+            endSq[k] = b;
+            if (!(b > 2.12f)) validEnds[ne++] = k;
+        }
+        if (ns == 0 || ne == 0) return new String[0];
+        final int shortlistSize = 32;
+        PriorityQueue<Match> shortlist = new PriorityQueue<>(shortlistSize,
             Comparator.comparingDouble((Match a) -> a.approximate).reversed());
-        List<Template> extra=custom(wordsInDictionary);
-        for(int ix=0,n=templates.size();ix<n+extra.size();ix++) {
-            Template t=ix<n ? templates.get(ix) : extra.get(ix-n);
-            float a=t.start.sq(first), b=t.end.sq(last);
-            if(a>2.12f || b>2.12f) continue;
-            float ratio=Math.abs(tracedLength-t.length)/Math.max(1.0f,t.length);
-            if(ratio>.97f) continue;
-            float anchor=.39f*(a+b);
-            float lengthPenalty=.35f*ratio*ratio;
-            float frequency=Math.min(.20f,.011f*(float)Math.log1p(t.entry.count));
-            float straight=0;
-            for(int i=1;i<STEPS-1;i++) {
-                float dx=t.shape[i*2]-observed[i].x,dy=t.shape[i*2+1]-observed[i].y;
-                straight+=dx*dx+dy*dy;
-            }
-            float coarse=anchor+lengthPenalty+straight/(STEPS-2)-frequency;
-            if(shortlist.size()<shortlistSize || coarse<shortlist.peek().approximate) {
-                if(shortlist.size()==shortlistSize) shortlist.poll();
-                shortlist.add(new Match(t,coarse,anchor,lengthPenalty,frequency));
-            }
-        }
-        String[] words=new String[3];
-        float[] scores={Float.POSITIVE_INFINITY,Float.POSITIVE_INFINITY,Float.POSITIVE_INFINITY};
+        float[] shape = new float[STEPS * 2];
+        CustomSnapshot snap = prepare(customBase, customAdded);
+        scanIndex(baseIndex, observed, tracedLength, startSq, endSq, validStarts, ns, validEnds, ne,
+            shortlist, shortlistSize, shape);
+        scanIndex(snap.baseIndex, observed, tracedLength, startSq, endSq, validStarts, ns, validEnds, ne,
+            shortlist, shortlistSize, shape);
+        scanIndex(snap.addedIndex, observed, tracedLength, startSq, endSq, validStarts, ns, validEnds, ne,
+            shortlist, shortlistSize, shape);
+
+        String[] words = new String[3];
+        float[] scores = {Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY};
         // Locally align timing/curve shortcuts only for shortlisted candidates, not the whole lexicon.
-        float[] prev=new float[STEPS+1],next=new float[STEPS+1];
-        for(Match m:shortlist) {
-            float warped=warp(observed,m.template.shape,prev,next);
-            float shape=m.approximate-m.anchor-m.lengthPenalty+m.frequency;
-            float total=m.anchor+m.lengthPenalty + .36f*shape+.64f*warped-m.frequency;
-            int duplicate=Arrays.asList(words).indexOf(m.template.entry.word);
-            if(duplicate>=0) {
-                if(total>=scores[duplicate]) continue;
-                for(int i=duplicate;i<2;i++) { scores[i]=scores[i+1]; words[i]=words[i+1]; }
-                scores[2]=Float.POSITIVE_INFINITY; words[2]=null;
+        float[] prev = new float[STEPS + 1], next = new float[STEPS + 1];
+        for (Match m : shortlist) {
+            m.index.resampleWord(m.idx, shape);
+            float warped = warp(observed, shape, prev, next);
+            float straightMean = m.approximate - m.anchor - m.lengthPenalty + m.frequency;
+            float total = m.anchor + m.lengthPenalty + .36f * straightMean + .64f * warped - m.frequency;
+            String word = m.index.words[m.idx];
+            int duplicate = Arrays.asList(words).indexOf(word);
+            if (duplicate >= 0) {
+                if (total >= scores[duplicate]) continue;
+                for (int i = duplicate; i < 2; i++) { scores[i] = scores[i + 1]; words[i] = words[i + 1]; }
+                scores[2] = Float.POSITIVE_INFINITY; words[2] = null;
             }
-            for(int slot=0;slot<words.length;slot++) {
-                if(total>=scores[slot]) continue;
-                for(int k=2;k>slot;k--) { scores[k]=scores[k-1]; words[k]=words[k-1]; }
-                scores[slot]=total; words[slot]=m.template.entry.word; break;
+            for (int slot = 0; slot < words.length; slot++) {
+                if (total >= scores[slot]) continue;
+                for (int k = 2; k > slot; k--) { scores[k] = scores[k - 1]; words[k] = words[k - 1]; }
+                scores[slot] = total; words[slot] = word; break;
             }
         }
-        if(scores[0]>=.95f) return new String[0];
-        int count=1;
-        while(count<words.length && words[count]!=null && scores[count]<=Math.max(.95f,scores[0]+.48f)) count++;
-        return Arrays.copyOf(words,count);
+        if (scores[0] >= .95f) return new String[0];
+        int count = 1;
+        while (count < words.length && words[count] != null && scores[count] <= Math.max(.95f, scores[0] + .48f)) count++;
+        return Arrays.copyOf(words, count);
     }
-    private static float warp(Point[] trace,float[] shape,float[] a,float[] b) {
-        final int band=4;
-        Arrays.fill(a,Float.POSITIVE_INFINITY); a[0]=0;
-        for(int i=1;i<=STEPS;i++) {
-            Arrays.fill(b,Float.POSITIVE_INFINITY);
-            for(int j=Math.max(1,i-band);j<=Math.min(STEPS,i+band);j++) {
-                float dx=trace[i-1].x-shape[(j-1)*2],dy=trace[i-1].y-shape[(j-1)*2+1];
-                float cost=dx*dx+dy*dy;
-                b[j]=cost+Math.min(a[j-1],Math.min(a[j]+.08f,b[j-1]+.08f));
+
+    private static void scanIndex(BucketIndex bi, Point[] observed, float tracedLength,
+                                  float[] startSq, float[] endSq,
+                                  int[] validStarts, int ns, int[] validEnds, int ne,
+                                  PriorityQueue<Match> shortlist, int shortlistSize, float[] shape) {
+        if (bi == null) return;
+        int kc = bi.geom.keyCount;
+        int[] bucketHead = bi.bucketHead, nextInBucket = bi.nextInBucket;
+        float[] pathLen = bi.pathLen, freqBonus = bi.freqBonus;
+        for (int si = 0; si < ns; si++) {
+            int sk = validStarts[si];
+            float a = startSq[sk];
+            int rowBase = sk * kc;
+            for (int ei = 0; ei < ne; ei++) {
+                int ek = validEnds[ei];
+                int idx = bucketHead[rowBase + ek];
+                if (idx < 0) continue;
+                float anchor = .39f * (a + endSq[ek]);
+                for (; idx >= 0; idx = nextInBucket[idx]) {
+                    float tlen = pathLen[idx];
+                    float ratio = Math.abs(tracedLength - tlen) / Math.max(1.0f, tlen);
+                    if (ratio > .97f) continue;
+                    float lengthPenalty = .35f * ratio * ratio;
+                    float frequency = freqBonus[idx];
+                    float baseScore = anchor + lengthPenalty - frequency;
+                    if (shortlist.size() == shortlistSize && baseScore >= shortlist.peek().approximate) continue;
+                    bi.resampleWord(idx, shape);
+                    float straight = 0;
+                    for (int i = 1; i < STEPS - 1; i++) {
+                        float dx = shape[i * 2] - observed[i].x, dy = shape[i * 2 + 1] - observed[i].y;
+                        straight += dx * dx + dy * dy;
+                    }
+                    float coarse = baseScore + straight / (STEPS - 2);
+                    if (shortlist.size() < shortlistSize || coarse < shortlist.peek().approximate) {
+                        if (shortlist.size() == shortlistSize) shortlist.poll();
+                        shortlist.add(new Match(bi, idx, coarse, anchor, lengthPenalty, frequency));
+                    }
+                }
             }
-            float[] next=a;a=b;b=next;
         }
-        return a[STEPS]/STEPS;
+    }
+
+    private static float warp(Point[] trace, float[] shape, float[] a, float[] b) {
+        final int band = 4;
+        Arrays.fill(a, Float.POSITIVE_INFINITY); a[0] = 0;
+        for (int i = 1; i <= STEPS; i++) {
+            Arrays.fill(b, Float.POSITIVE_INFINITY);
+            for (int j = Math.max(1, i - band); j <= Math.min(STEPS, i + band); j++) {
+                float dx = trace[i - 1].x - shape[(j - 1) * 2], dy = trace[i - 1].y - shape[(j - 1) * 2 + 1];
+                float cost = dx * dx + dy * dy;
+                b[j] = cost + Math.min(a[j - 1], Math.min(a[j] + .08f, b[j - 1] + .08f));
+            }
+            float[] next = a; a = b; b = next;
+        }
+        return a[STEPS] / STEPS;
     }
 
     private static float length(List<Point> points) {
         float distance = 0;
         for (int i = 1; i < points.size(); i++)
-            distance += (float)Math.sqrt(points.get(i).sq(points.get(i-1)));
+            distance += (float) Math.sqrt(points.get(i).sq(points.get(i - 1)));
         return distance;
     }
 
@@ -201,17 +528,17 @@ final class SwipeDecoder {
         result[0] = points.get(0); result[STEPS - 1] = points.get(points.size() - 1);
         int segment = 1;
         float prefix = 0;
-        float d = (float)Math.sqrt(points.get(0).sq(points.get(1)));
+        float d = (float) Math.sqrt(points.get(0).sq(points.get(1)));
         for (int i = 1; i < STEPS - 1; i++) {
             float target = length * i / (STEPS - 1);
             while (segment < points.size() - 1 && (prefix + d < target || d == 0)) {
                 prefix += d;
                 segment++;
-                d = (float)Math.sqrt(points.get(segment - 1).sq(points.get(segment)));
+                d = (float) Math.sqrt(points.get(segment - 1).sq(points.get(segment)));
             }
             Point a = points.get(segment - 1), b = points.get(segment);
             float f = d == 0 ? 0 : Math.max(0, Math.min(1, (target - prefix) / d));
-            result[i] = new Point(a.x + (b.x-a.x)*f, a.y + (b.y-a.y)*f);
+            result[i] = new Point(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f);
         }
         return result;
     }

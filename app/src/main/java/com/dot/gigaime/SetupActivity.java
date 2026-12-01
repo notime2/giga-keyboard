@@ -6,7 +6,6 @@ import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -36,7 +35,6 @@ public final class SetupActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private TextView modelStatus, microphoneStatus, swipeStatus, dictionaryStatus;
     private Button modelButton, microphoneButton;
-    private SharedPreferences dictionary;
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
             boolean modelReady = ModelStore.ready(SetupActivity.this);
@@ -71,7 +69,7 @@ public final class SetupActivity extends Activity {
     }
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        dictionary = PersonalDictionary.prefs(this);
+        PersonalDictionary.warm(this);
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(Color.rgb(244,246,252));
@@ -126,7 +124,7 @@ public final class SetupActivity extends Activity {
         content.setFocusableInTouchMode(true);
         content.requestFocus();
         text(content, "Личный словарь", 19, true);
-        text(content, "Импортируйте .txt из экспорта или создайте файл в UTF-8 по примеру ниже. По одному слову на строку: ru или en, затем Tab (табуляция), затем слово. Запятые не нужны.", 15, false);
+        text(content, "Импортируйте .txt из экспорта или создайте файл в UTF-8 по примеру ниже. По одному слову на строку: ru или en, затем Tab (табуляция), затем слово; при желании ещё Tab и вес слова. Запятые не нужны.", 15, false);
         text(content, DictionaryBackup.HEADER + "\nru\tёлочка\nen\tkeyboard\n" + DictionaryBackup.END, 15, false);
         text(content, "Импорт добавляет новые слова и не удаляет уже сохранённые.", 15, false);
         button(content, "Экспортировать словарь", v -> pickDictionaryFile(EXPORT_DICTIONARY));
@@ -170,12 +168,12 @@ public final class SetupActivity extends Activity {
             return;
         }
         boolean export = request == EXPORT_DICTIONARY;
-        DictionaryBackup snapshot = export ? PersonalDictionary.snapshot(dictionary) : null;
         dictionaryBusy = true;
         dictionaryStatus(export ? "Экспорт словаря…" : "Импорт словаря…");
         new Thread(() -> {
             try {
                 if (export) {
+                    DictionaryBackup snapshot = PersonalDictionary.snapshotBlocking(SetupActivity.this);
                     try (var output = getContentResolver().openOutputStream(file, "wt")) {
                         if (output == null) throw new IOException();
                         snapshot.write(output);
@@ -187,12 +185,10 @@ public final class SetupActivity extends Activity {
                         if (input == null) throw new IOException();
                         incoming = DictionaryBackup.read(input);
                     }
-                    ui.post(() -> {
-                        int added = PersonalDictionary.merge(dictionary, incoming);
-                        finishDictionaryOperation(added < 0
-                            ? "Словарь не изменён: максимум " + WordLexicon.CAP + " слов на язык."
-                            : added == 0 ? "Новых слов в файле нет." : "Добавлено слов: " + added);
-                    });
+                    int added = PersonalDictionary.mergeBlocking(SetupActivity.this, incoming);
+                    ui.post(() -> finishDictionaryOperation(added < 0
+                        ? "Словарь не изменён: максимум " + WordLexicon.CAP + " слов на язык."
+                        : added == 0 ? "Новых слов в файле нет." : "Добавлено слов: " + added));
                 }
             } catch (IOException | SecurityException e) {
                 ui.post(() -> finishDictionaryOperation(export
@@ -209,7 +205,7 @@ public final class SetupActivity extends Activity {
 
     private void confirmDictionaryClear() {
         if (dictionaryBusy) return;
-        if (PersonalDictionary.words(dictionary, true).isEmpty() && PersonalDictionary.words(dictionary, false).isEmpty()) {
+        if (PersonalDictionary.isEmptyBlocking(this)) {
             dictionaryStatus("Личный словарь уже пуст.");
             return;
         }
@@ -219,7 +215,7 @@ public final class SetupActivity extends Activity {
             .setNegativeButton("Отмена", null)
             .setPositiveButton("Очистить", (dialog, which) -> {
                 if (dictionaryBusy) return;
-                PersonalDictionary.clear(dictionary);
+                PersonalDictionary.clear(this);
                 dictionaryStatus("Личный словарь очищен.");
             })
             .show();
