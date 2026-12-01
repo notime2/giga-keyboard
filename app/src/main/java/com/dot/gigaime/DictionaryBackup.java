@@ -8,36 +8,67 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
-import java.util.HashSet;
 import java.util.Set;
 
 final class DictionaryBackup {
     static final String HEADER = "GigaKeyboard dictionary 1", END = "end";
-    final Set<String> ru, en;
+    private static final int MAX_LINE = WordLexicon.MAX + 16;
+    final WordTable ru, en;
 
-    DictionaryBackup(Set<String> ru, Set<String> en) {
+    DictionaryBackup(WordTable ru, WordTable en) {
         this.ru = ru;
         this.en = en;
     }
 
+    DictionaryBackup(Set<String> ru, Set<String> en) {
+        this(WordTable.ofStrings(ru), WordTable.ofStrings(en));
+    }
+
     static DictionaryBackup read(InputStream input) throws IOException {
-        BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8));
-        StringBuilder row = new StringBuilder(WordLexicon.MAX + 4);
+        BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8), 32768);
+        StringBuilder row = new StringBuilder(MAX_LINE);
         if (!HEADER.equals(readLine(reader, row))) throw new IOException();
-        Set<String> ru = new HashSet<>(), en = new HashSet<>();
-        for (int i = 0; i <= 2 * WordLexicon.CAP; i++) {
+        WordTable.Builder ru = new WordTable.Builder(), en = new WordTable.Builder();
+        long maxLines = 4L * WordLexicon.CAP;
+        for (long i = 0; i <= maxLines; i++) {
             String line = readLine(reader, row);
             // The end marker prevents a partially written export from looking complete.
-            if (END.equals(line) && reader.read() == -1) return new DictionaryBackup(ru, en);
+            if (END.equals(line) && reader.read() == -1) return new DictionaryBackup(ru.build(), en.build());
             if (line == null || line.length() < 3 || line.charAt(2) != '\t') throw new IOException();
             boolean russian = line.startsWith("ru");
             if (!russian && !line.startsWith("en")) throw new IOException();
-            String word = WordLexicon.normalize(line.substring(3), russian);
+            int tab = line.indexOf('\t', 3);
+            String rawWord;
+            int weight;
+            if (tab < 0) {
+                rawWord = line.substring(3);
+                weight = WordLexicon.MANUAL_WEIGHT;
+            } else {
+                if (line.indexOf('\t', tab + 1) >= 0) throw new IOException();
+                rawWord = line.substring(3, tab);
+                weight = parseWeight(line, tab + 1);
+            }
+            String word = WordLexicon.normalize(rawWord, russian);
             if (word == null) throw new IOException();
-            Set<String> words = russian ? ru : en;
-            if (words.add(word) && words.size() > WordLexicon.CAP) throw new IOException();
+            WordTable.Builder words = russian ? ru : en;
+            words.putMax(word, weight);
+            if (words.size() > WordLexicon.CAP) throw new IOException();
         }
         throw new IOException();
+    }
+
+    private static int parseWeight(String line, int start) throws IOException {
+        int len = line.length();
+        if (start >= len) throw new IOException();
+        long value = 0;
+        for (int i = start; i < len; i++) {
+            char c = line.charAt(i);
+            if (c < '0' || c > '9') throw new IOException();
+            value = value * 10 + (c - '0');
+            if (value > WordLexicon.MAX_WEIGHT) throw new IOException();
+        }
+        if (value < 1) throw new IOException();
+        return (int) value;
     }
 
     // Bound a record before allocating its string, even for files without line breaks.
@@ -45,7 +76,7 @@ final class DictionaryBackup {
         row.setLength(0);
         int c;
         while ((c = reader.read()) != -1 && c != '\n') {
-            if (row.length() == WordLexicon.MAX + 4) throw new IOException();
+            if (row.length() == MAX_LINE) throw new IOException();
             row.append((char) c);
         }
         int n = row.length();
@@ -55,7 +86,7 @@ final class DictionaryBackup {
     }
 
     void write(OutputStream output) throws IOException {
-        BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(output, StandardCharsets.UTF_8));
+        BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(output, StandardCharsets.UTF_8), 32768);
         writer.write(HEADER);
         writer.write('\n');
         writeWords(writer, "ru\t", ru);
@@ -65,26 +96,53 @@ final class DictionaryBackup {
         writer.flush();
     }
 
-    private static void writeWords(BufferedWriter writer, String prefix, Set<String> words) throws IOException {
-        for (String word : words) {
+    private static void writeWords(BufferedWriter writer, String prefix, WordTable words) throws IOException {
+        String[] keys = words.keys;
+        int[] weights = words.weights;
+        for (int i = 0; i < keys.length; i++) {
+            String word = keys[i];
+            if (word == null) continue;
             writer.write(prefix);
             writer.write(word);
+            int w = weights[i];
+            if (w != WordLexicon.MANUAL_WEIGHT) {
+                writer.write('\t');
+                writer.write(Integer.toString(w));
+            }
             writer.write('\n');
         }
     }
 
     DictionaryBackup merge(DictionaryBackup incoming) {
-        Set<String> mergedRu = union(ru, incoming.ru);
-        if (mergedRu.size() > WordLexicon.CAP) return null;
-        Set<String> mergedEn = union(en, incoming.en);
-        if (mergedEn.size() > WordLexicon.CAP) return null;
+        WordTable mergedRu = union(ru, incoming.ru);
+        if (mergedRu == null) return null;
+        WordTable mergedEn = union(en, incoming.en);
+        if (mergedEn == null) return null;
         return new DictionaryBackup(mergedRu, mergedEn);
     }
 
-    private static Set<String> union(Set<String> current, Set<String> incoming) {
-        if (current.containsAll(incoming)) return current;
-        Set<String> merged = new HashSet<>(current);
-        merged.addAll(incoming);
-        return merged;
+    private static WordTable union(WordTable current, WordTable incoming) {
+        if (incoming.isEmpty()) return current;
+        boolean unchanged = true;
+        String[] inKeys = incoming.keys;
+        int[] inWeights = incoming.weights;
+        for (int i = 0; i < inKeys.length; i++) {
+            String k = inKeys[i];
+            if (k != null && current.weightOf(k) < inWeights[i]) {
+                unchanged = false;
+                break;
+            }
+        }
+        if (unchanged) return current;
+        int hint = Math.min(current.size() + incoming.size(), WordLexicon.CAP);
+        WordTable.Builder merged = new WordTable.Builder(hint);
+        merged.putAll(current);
+        for (int i = 0; i < inKeys.length; i++) {
+            String k = inKeys[i];
+            if (k == null) continue;
+            merged.putMax(k, inWeights[i]);
+            if (merged.size() > WordLexicon.CAP) return null;
+        }
+        return merged.build();
     }
 }

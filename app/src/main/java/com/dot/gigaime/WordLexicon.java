@@ -1,7 +1,7 @@
 package com.dot.gigaime;
 import java.util.Locale;
 final class WordLexicon {
-    static final int MAX=40, CAP=2000;
+    static final int MAX=40, CAP=500_000, MANUAL_WEIGHT=15000, MAX_WEIGHT=100_000_000;
     static String normalize(String word,boolean ru) {
         if(word==null || word.length()<2 || word.length()>MAX) return null;
         String value=word.toLowerCase(Locale.ROOT);

@@ -33,9 +33,6 @@ import android.widget.PopupMenu;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.Collections;
-import java.util.HashSet;
-import java.util.Set;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicReferenceArray;
@@ -56,16 +53,11 @@ public final class GigaKeyboard extends InputMethodService {
     private LinearLayout root,candidateBar;
     private static final int CHIP_HEIGHT=28;
     private final AtomicReferenceArray<Lexicon> builtIn=new AtomicReferenceArray<>(2);
-    private SharedPreferences personalDictionary;
     private final boolean[] reading=new boolean[2];
     private AddWord offer;
     private static final class Lexicon {
-        final List<SwipeDecoder.Entry> entries;
-        final Set<String> words=new HashSet<>();
-        Lexicon(List<SwipeDecoder.Entry> entries) {
-            this.entries=entries;
-            for(SwipeDecoder.Entry e:entries) words.add(e.word);
-        }
+        final WordTable words;
+        Lexicon(WordTable words) { this.words=words; }
     }
     private static final class AddWord {
         final InputConnection target;
@@ -118,9 +110,10 @@ public final class GigaKeyboard extends InputMethodService {
         renderStatus();
         if(letters!=null) letters.requestLayout();
     };
-    private final SharedPreferences.OnSharedPreferenceChangeListener dictionaryListener = (prefs, key) -> {
+    private final PersonalDictionary.Listener dictionaryListener = () -> {
         if (destroyed) return;
         if (pendingSwipe!=0) { ++editGeneration; pendingSwipe=0; }
+        warmSwipePersonal();
         if (offer!=null) renderOffer();
         else if (currentChoices!=null) clearChoices();
     };
@@ -129,8 +122,8 @@ public final class GigaKeyboard extends InputMethodService {
         super.onCreate();
         SwipeStatus.debug=(getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0;
         SwipePrefs.prefs(this).registerOnSharedPreferenceChangeListener(swipePrefListener);
-        personalDictionary=PersonalDictionary.prefs(this);
-        personalDictionary.registerOnSharedPreferenceChangeListener(dictionaryListener);
+        PersonalDictionary.warm(this);
+        PersonalDictionary.addListener(dictionaryListener);
     }
 
     private static final class Session {
@@ -381,7 +374,7 @@ public final class GigaKeyboard extends InputMethodService {
         String base="dictionaries/"+PersonalDictionary.key(ru);
         try(var everyday=new InputStreamReader(getAssets().open(base+".txt"),StandardCharsets.UTF_8);
             var general=new InputStreamReader(getAssets().open(base+"-aosp.txt"),StandardCharsets.UTF_8)) {
-            Lexicon words=new Lexicon(SwipeDecoder.merged(everyday,general,ru));
+            Lexicon words=new Lexicon(SwipeDecoder.mergedTable(everyday,general,ru));
             builtIn.set(i,words);
             return words;
         }
@@ -402,9 +395,19 @@ public final class GigaKeyboard extends InputMethodService {
         int i=ru?0:1;
         SwipeTemplate current=swipeCache.get(i);
         if(current!=null && layout.equals(current.geometry)) return current.decoder;
-        SwipeDecoder result=new SwipeDecoder(lexicon(ru).entries,centers);
+        SwipeDecoder result=new SwipeDecoder(lexicon(ru).words,centers);
         swipeCache.set(i,new SwipeTemplate(layout,result));
         return result;
+    }
+    private void warmSwipePersonal() {
+        if (destroyed || !swipeEnabled || symbols) return;
+        final boolean ru = russian;
+        final SwipeTemplate warm = swipeCache.get(ru ? 0 : 1);
+        if (warm == null) return;
+        swipeWorker.execute(() -> {
+            PersonalDictionary.LangLexicon saved = PersonalDictionary.wordsBlocking(this, ru);
+            warm.decoder.prepare(saved.base, saved.added);
+        });
     }
     private void warmSwipe(Map<Character,SwipeDecoder.Point> centers) {
         if (destroyed || symbols || !swipeEnabled || centers.size()<(russian ? 32 : 26)) return;
@@ -414,7 +417,11 @@ public final class GigaKeyboard extends InputMethodService {
         if(id.equals(geometryRequested[lang])) return;
         geometryRequested[lang]=id;
         swipeWorker.execute(() -> {
-            try { decoder(ru,id,centers); }
+            try {
+                SwipeDecoder dec=decoder(ru,id,centers);
+                PersonalDictionary.LangLexicon saved=PersonalDictionary.wordsBlocking(this,ru);
+                dec.prepare(saved.base,saved.added);
+            }
             catch(java.io.IOException ex) {
                 ui.post(() -> { if(id.equals(geometryRequested[lang])) geometryRequested[lang]=null; });
             }
@@ -442,19 +449,31 @@ public final class GigaKeyboard extends InputMethodService {
         final String layout=layoutId(ru,centers);
         final String lang=ru ? "RU" : "EN";
         final int samples=trace.size();
-        final Set<String> saved=canOffer(editor)?PersonalDictionary.words(personalDictionary,ru):Collections.emptySet();
+        final boolean allowPersonal=canOffer(editor);
+        final PersonalDictionary.LangLexicon loadedPersonal=allowPersonal
+            ? PersonalDictionary.wordsIfLoaded(ru)
+            : PersonalDictionary.LangLexicon.EMPTY;
         SwipeStatus.set(lang + ": жест получен (" + samples + " точек), ищу слово…");
         SwipeTemplate warm=swipeCache.get(ru ? 0 : 1);
-        if(warm!=null && layout.equals(warm.geometry)) {
+        if(warm!=null && layout.equals(warm.geometry) && loadedPersonal!=null
+                && warm.decoder.isPrepared(loadedPersonal.base,loadedPersonal.added)) {
             // A prepared dictionary is a bounded in-memory operation. Commit in this input turn
             // before Android can deliver a selection callback from another touch.
-            finishSwipe(ticket,target,editor,lang,samples,warm.decoder.rank(trace,saved),false,capital,allCaps);
+            finishSwipe(ticket,target,editor,lang,samples,
+                warm.decoder.rank(trace,loadedPersonal.base,loadedPersonal.added),false,capital,allCaps);
             return;
         }
         swipeWorker.execute(() -> {
             String[] match=new String[0];
             boolean loadFailed=false;
-            try { match=decoder(ru,layout,centers).rank(trace,saved); }
+            try {
+                PersonalDictionary.LangLexicon saved=allowPersonal
+                    ? PersonalDictionary.wordsBlocking(this,ru)
+                    : PersonalDictionary.LangLexicon.EMPTY;
+                SwipeDecoder dec=decoder(ru,layout,centers);
+                dec.prepare(saved.base,saved.added);
+                match=dec.rank(trace,saved.base,saved.added);
+            }
             catch(java.io.IOException ex) { loadFailed=true; }
             final String[] candidate=match; final boolean error=loadFailed;
             ui.post(() -> finishSwipe(ticket,target,editor,lang,samples,candidate,error,capital,allCaps));
@@ -549,7 +568,8 @@ public final class GigaKeyboard extends InputMethodService {
         int index=x.ru?0:1;
         Lexicon base=builtIn.get(index);
         if(base==null) { warmLexicon(x.ru); return; }
-        Set<String> saved=PersonalDictionary.words(personalDictionary,x.ru);
+        PersonalDictionary.LangLexicon saved=PersonalDictionary.wordsIfLoaded(x.ru);
+        if(saved==null) { PersonalDictionary.warm(this); return; }
         if(symbols || base.words.contains(x.normalized) || saved.contains(x.normalized) ||
                 saved.size()>=WordLexicon.CAP || !stillCurrent(x)) { clearChoices(); return; }
         candidateBar.removeAllViews();
@@ -559,11 +579,7 @@ public final class GigaKeyboard extends InputMethodService {
     }
     private void saveWord(AddWord x) {
         if(x!=offer || !isInputViewShown() || !stillCurrent(x)) { clearChoices(); return; }
-        Set<String> saved=PersonalDictionary.words(personalDictionary,x.ru);
-        if(saved.size()<WordLexicon.CAP && !saved.contains(x.normalized)) {
-            Set<String> words=new HashSet<>(saved);
-            words.add(x.normalized);
-            personalDictionary.edit().putStringSet(PersonalDictionary.key(x.ru),words).apply();
+        if(PersonalDictionary.addWord(this,x.ru,x.normalized)) {
             Toast.makeText(this,"Слово добавлено в словарь",Toast.LENGTH_SHORT).show();
         }
         clearChoices();
@@ -746,7 +762,7 @@ public final class GigaKeyboard extends InputMethodService {
         destroyed = true;
         cancelHeldKeys();
         SwipePrefs.prefs(this).unregisterOnSharedPreferenceChangeListener(swipePrefListener);
-        personalDictionary.unregisterOnSharedPreferenceChangeListener(dictionaryListener);
+        PersonalDictionary.removeListener(dictionaryListener);
         edited(); discard(); swipeWorker.shutdownNow();
         if (idleRelease != null) idleRelease.cancel(false);
         worker.execute(this::releaseEngine);
