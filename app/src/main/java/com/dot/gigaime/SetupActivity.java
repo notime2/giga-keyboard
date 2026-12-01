@@ -7,75 +7,244 @@ import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.InputType;
+import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
+import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.TextView;
 import android.widget.Switch;
-import android.widget.EditText;
-import android.text.InputType;
-import android.view.inputmethod.EditorInfo;
+import android.widget.TextView;
 import java.io.IOException;
 
 public final class SetupActivity extends Activity {
-    static final String PRIVATE_VOICE_DEMO="com.dot.gigaime.voice_demo";
+    static final String PRIVATE_VOICE_DEMO = "com.dot.gigaime.voice_demo";
     private static final int IMPORT_DICTIONARY = 8, EXPORT_DICTIONARY = 9;
+    private static final int PAGE = 0xFFF2F5FC, CARD = 0xFFFFFFFF, LINE = 0xFFDCE3F4;
+    private static final int INK = 0xFF18223C, MUTED = 0xFF4A5878, ACCENT = 0xFF364CB4, TONAL = 0xFFE6ECFA;
+    private static final int INSET = 0xFFF6F8FD, INSET_LINE = 0xFFE2E8F6, DIVIDER = 0xFFEDF1FA;
+    private static final int GREEN_BG = 0xFFDCFCE7, GREEN_FG = 0xFF166534;
+    private static final int AMBER_BG = 0xFFFEF3C7, AMBER_FG = 0xFF92400E;
+    private static final int GRAY_BG = 0xFFE6EAF4, GRAY_FG = 0xFF3B4764, RED = 0xFFB42318;
+
     private static boolean dictionaryBusy;
     private static String dictionaryMessage = "";
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private TextView modelStatus, microphoneStatus, swipeStatus, dictionaryStatus;
-    private Button modelButton, microphoneButton;
+    private TextView modelPill, modelSub, micPill, micSub, imePill, imeSub;
+    private TextView swipeStatus, dictBadge, dictCounts, dictionaryStatus;
+    private Button modelButton, microphoneButton, imeSettingsButton, imePickButton;
+    private Button importButton, exportButton, clearButton;
+    private final PersonalDictionary.Listener dictionaryListener = this::updateDictionaryViews;
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
-            boolean modelReady = ModelStore.ready(SetupActivity.this);
-            boolean permission = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
-            modelStatus.setText(modelReady ? "Модель готова. Можно диктовать офлайн." :
-                (ModelStore.status.isEmpty() ? "Модель ещё не скачана." : ModelStore.status));
-            modelButton.setEnabled(!ModelStore.busy && !modelReady);
-            microphoneButton.setEnabled(!permission);
-            microphoneStatus.setText(permission ? "Микрофон разрешён." : "Микрофон включается только по нажатию на клавишу.");
-            if(swipeStatus!=null) {
-                String status=SwipePrefs.enabled(SetupActivity.this) ? SwipeStatus.get() : "Свайп выключен.";
-                if(!status.contentEquals(swipeStatus.getText())) swipeStatus.setText(status);
-            }
-            if (!dictionaryMessage.contentEquals(dictionaryStatus.getText())) dictionaryStatus.setText(dictionaryMessage);
+            refreshStatus();
             ui.postDelayed(this, 400);
         }
     };
+
     private int dp(float x) { return Math.round(x * getResources().getDisplayMetrics().density); }
-    private TextView text(LinearLayout parent, String value, int size, boolean bold) {
+
+    private static String count(int n) {
+        String s = Integer.toString(n);
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            if (i > 0 && (s.length() - i) % 3 == 0) b.append('\u00A0');
+            b.append(s.charAt(i));
+        }
+        return b.toString();
+    }
+
+    private static void set(TextView v, CharSequence s) {
+        if (!v.getText().toString().contentEquals(s)) v.setText(s);
+    }
+
+    private GradientDrawable rounded(int fill, int stroke, float strokeDp, float radiusDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(fill);
+        g.setCornerRadius(dp(radiusDp));
+        if (strokeDp > 0) g.setStroke(Math.max(1, dp(strokeDp)), stroke);
+        return g;
+    }
+
+    private LinearLayout.LayoutParams lp(int w, int h, int topDp) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(w, h);
+        p.topMargin = dp(topDp);
+        return p;
+    }
+
+    private TextView text(LinearLayout parent, String value, int sp, boolean bold, int color, int topDp) {
         TextView v = new TextView(this);
-        v.setText(value); v.setTextSize(size); v.setTextColor(Color.rgb(24,34,60));
-        v.setPadding(0, dp(8), 0, dp(5));
+        v.setText(value);
+        v.setTextSize(sp);
+        v.setTextColor(color);
+        v.setLineSpacing(0, 1.18f);
         if (bold) v.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        parent.addView(v);
+        parent.addView(v, lp(-1, -2, topDp));
         return v;
     }
-    private Button button(LinearLayout parent, String title, View.OnClickListener click) {
+
+    private TextView heading(LinearLayout parent, String value, int topDp) {
+        TextView v = text(parent, value, 18, true, INK, topDp);
+        if (Build.VERSION.SDK_INT >= 28) v.setAccessibilityHeading(true);
+        return v;
+    }
+
+    private TextView pill() {
+        TextView v = new TextView(this);
+        v.setTextSize(12);
+        v.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        v.setSingleLine();
+        v.setGravity(Gravity.CENTER);
+        v.setPadding(dp(10), dp(4), dp(10), dp(4));
+        return v;
+    }
+
+    private void stylePill(TextView v, String label, int bg, int fg) {
+        if (label.contentEquals(v.getText()) && v.getTag() != null && (Integer) v.getTag() == bg) return;
+        v.setText(label);
+        v.setTextColor(fg);
+        v.setBackground(rounded(bg, 0, 0, 100));
+        v.setTag(bg);
+    }
+
+    private LinearLayout card(LinearLayout parent) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackground(rounded(CARD, LINE, 1, 20));
+        c.setPadding(dp(18), dp(18), dp(18), dp(18));
+        parent.addView(c, lp(-1, -2, 14));
+        return c;
+    }
+
+    private LinearLayout inset(LinearLayout parent, int topDp) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackground(rounded(INSET, INSET_LINE, 1, 12));
+        c.setPadding(dp(14), dp(12), dp(14), dp(14));
+        parent.addView(c, lp(-1, -2, topDp));
+        return c;
+    }
+
+    private LinearLayout row(LinearLayout parent, int topDp) {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        parent.addView(r, lp(-1, -2, topDp));
+        return r;
+    }
+
+    private void divider(LinearLayout parent, int topDp) {
+        View v = new View(this);
+        v.setBackgroundColor(DIVIDER);
+        v.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        parent.addView(v, lp(-1, Math.max(1, dp(1)), topDp));
+    }
+
+    private TextView[] statusRow(LinearLayout parent, String title, int topDp) {
+        LinearLayout r = row(parent, topDp);
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextSize(16);
+        t.setTextColor(INK);
+        t.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        r.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView p = pill();
+        r.addView(p, new LinearLayout.LayoutParams(-2, -2));
+        TextView sub = text(parent, "", 14, false, MUTED, 4);
+        return new TextView[]{p, sub};
+    }
+
+    private void styleButton(Button b, int fill, int stroke, int textColor) {
+        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x26364CB4), rounded(fill, stroke, 1, 12), null));
+        b.setTextColor(textColor);
+    }
+
+    private Button button(LinearLayout parent, String title, int fill, int stroke, int textColor, View.OnClickListener click) {
         Button b = new Button(this);
-        b.setAllCaps(false); b.setText(title); b.setOnClickListener(click);
-        parent.addView(b, new LinearLayout.LayoutParams(-1, -2));
+        b.setAllCaps(false);
+        b.setText(title);
+        b.setTextSize(14);
+        b.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        b.setStateListAnimator(null);
+        b.setMinHeight(dp(46));
+        b.setMinimumHeight(dp(46));
+        b.setPadding(dp(14), dp(8), dp(14), dp(8));
+        b.setOnClickListener(click);
+        styleButton(b, fill, stroke, textColor);
+        LinearLayout.LayoutParams p;
+        if (parent.getOrientation() == LinearLayout.HORIZONTAL) {
+            p = new LinearLayout.LayoutParams(0, -2, 1);
+            if (parent.getChildCount() > 0) p.setMarginStart(dp(10));
+        } else {
+            p = lp(-1, -2, 10);
+        }
+        parent.addView(b, p);
         return b;
     }
+
+    private Button primary(LinearLayout parent, String title, View.OnClickListener click) {
+        return button(parent, title, ACCENT, ACCENT, Color.WHITE, click);
+    }
+
+    private Button tonal(LinearLayout parent, String title, View.OnClickListener click) {
+        return button(parent, title, TONAL, TONAL, ACCENT, click);
+    }
+
+    private static void enabledLook(Button b, boolean on) {
+        b.setEnabled(on);
+        b.setAlpha(on ? 1f : 0.48f);
+    }
+
+    private String versionName() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (PackageManager.NameNotFoundException e) {
+            return "";
+        }
+    }
+
+    /** 0: not enabled in Android, 1: enabled but another keyboard is active, 2: active. */
+    private int keyboardState() {
+        InputMethodManager imm = getSystemService(InputMethodManager.class);
+        String own = getPackageName();
+        boolean enabled = false;
+        for (InputMethodInfo info : imm.getEnabledInputMethodList()) {
+            if (own.equals(info.getPackageName())) { enabled = true; break; }
+        }
+        if (!enabled) return 0;
+        String current = Settings.Secure.getString(getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
+        return current != null && current.startsWith(own + "/") ? 2 : 1;
+    }
+
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         PersonalDictionary.warm(this);
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
-        scroll.setBackgroundColor(Color.rgb(244,246,252));
+        scroll.setClipToPadding(false);
+        scroll.setBackgroundColor(PAGE);
         scroll.setOnApplyWindowInsetsListener((v, insets) -> {
-            if (android.os.Build.VERSION.SDK_INT >= 30) {
-                var bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            if (Build.VERSION.SDK_INT >= 30) {
+                var bars = insets.getInsets(WindowInsets.Type.systemBars()
+                    | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
                 v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
             } else {
                 v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
@@ -86,30 +255,98 @@ public final class SetupActivity extends Activity {
         scroll.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(24), dp(24), dp(24), dp(24));
+        content.setPadding(dp(16), dp(20), dp(16), dp(28));
         scroll.addView(content);
-        text(content, getString(R.string.app_name), 30, true);
-        text(content, "Русская раскладка и локальная диктовка GigaAM v4", 17, false);
-        text(content, "1. Скачайте модель", 19, true);
-        modelStatus = text(content, "", 15, false);
-        modelButton = button(content, "Скачать модель • около 242 МБ", v -> {
-            ModelStore.download(this); ui.removeCallbacks(refresh); refresh.run();
+
+        buildHero(content);
+        buildSetupCard(content);
+        buildSwipeCard(content);
+        buildDictionaryCard(content);
+        buildGuideCard(content);
+
+        content.setFocusableInTouchMode(true);
+        content.requestFocus();
+        setContentView(scroll);
+        scroll.requestApplyInsets();
+        PersonalDictionary.addListener(dictionaryListener);
+    }
+
+    private void buildHero(LinearLayout content) {
+        LinearLayout hero = row(content, 4);
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(R.drawable.keyboard_icon);
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        hero.addView(icon, new LinearLayout.LayoutParams(dp(56), dp(56)));
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setPadding(dp(14), 0, 0, 0);
+        LinearLayout titleRow = row(column, 0);
+        TextView title = new TextView(this);
+        title.setText(getString(R.string.app_name));
+        title.setTextSize(24);
+        title.setTextColor(INK);
+        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
+        titleRow.addView(title, new LinearLayout.LayoutParams(-2, -2));
+        String version = versionName();
+        if (!version.isEmpty()) {
+            TextView badge = pill();
+            stylePill(badge, "v" + version, GRAY_BG, GRAY_FG);
+            LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-2, -2);
+            bp.setMarginStart(dp(8));
+            titleRow.addView(badge, bp);
+        }
+        text(column, "Свайп и офлайн-диктовка на русском и английском", 14, false, MUTED, 4);
+        hero.addView(column, new LinearLayout.LayoutParams(0, -2, 1));
+    }
+
+    private void buildSetupCard(LinearLayout content) {
+        LinearLayout card = card(content);
+        heading(card, "Настройка", 0);
+        text(card, "Три шага, чтобы диктовка и свайп заработали.", 14, false, MUTED, 4);
+
+        TextView[] model = statusRow(card, "1. Модель диктовки", 16);
+        modelPill = model[0];
+        modelSub = model[1];
+        modelButton = primary(card, "Скачать модель · около 242 МБ", v -> {
+            ModelStore.download(this);
+            ui.removeCallbacks(refresh);
+            refresh.run();
         });
-        text(content, "2. Разрешите микрофон", 19, true);
-        microphoneStatus = text(content, "", 15, false);
-        microphoneButton = button(content, "Дать доступ к микрофону", v ->
+        divider(card, 16);
+
+        TextView[] mic = statusRow(card, "2. Микрофон", 16);
+        micPill = mic[0];
+        micSub = mic[1];
+        microphoneButton = primary(card, "Разрешить микрофон", v ->
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 7));
-        text(content, "3. Включите клавиатуру в Android", 19, true);
-        button(content, "Открыть настройки клавиатур", v -> startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)));
-        button(content, "Выбрать клавиатуру", v -> getSystemService(InputMethodManager.class).showInputMethodPicker());
-        text(content, "Свайп по буквам", 19, true);
+        divider(card, 16);
+
+        TextView[] ime = statusRow(card, "3. Клавиатура в Android", 16);
+        imePill = ime[0];
+        imeSub = ime[1];
+        imeSettingsButton = tonal(card, "Открыть настройки клавиатур", v ->
+            startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)));
+        imePickButton = tonal(card, "Выбрать клавиатуру", v ->
+            getSystemService(InputMethodManager.class).showInputMethodPicker());
+    }
+
+    private void buildSwipeCard(LinearLayout content) {
+        LinearLayout card = card(content);
+        heading(card, "Свайп и проверка", 0);
         Switch glide = new Switch(this);
         glide.setText("Набор свайпом");
+        glide.setTextSize(16);
+        glide.setTextColor(INK);
         glide.setMinHeight(dp(48));
+        int[][] states = {{android.R.attr.state_checked}, {}};
+        glide.setThumbTintList(new ColorStateList(states, new int[]{ACCENT, 0xFF8A96B8}));
+        glide.setTrackTintList(new ColorStateList(states, new int[]{0x66364CB4, 0x558A96B8}));
         glide.setChecked(SwipePrefs.enabled(this));
         glide.setOnCheckedChangeListener((v, checked) -> SwipePrefs.enabled(this, checked));
-        content.addView(glide, new LinearLayout.LayoutParams(-1, -2));
-        text(content, "Выбери ГигаКлавиатуру, коснись поля ниже и проведи по буквам «п-р-и-в-е-т» одним движением. Когда отпустишь палец, появится слово.", 15, false);
+        card.addView(glide, lp(-1, -2, 6));
+        text(card, "Выберите ГигаКлавиатуру, коснитесь поля ниже и проведите по буквам «п-р-и-в-е-т» одним движением. Когда отпустите палец, появится слово.", 14, false, MUTED, 4);
+
         EditText scratch = new EditText(this);
         scratch.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         scratch.setId(R.id.voice_demo);
@@ -118,31 +355,173 @@ public final class SetupActivity extends Activity {
         // Demo text is discarded when Activity is destroyed, not saved in a Bundle.
         scratch.setSaveEnabled(false);
         scratch.setHint("Проверка свайпа и диктовки");
-        content.addView(scratch, new LinearLayout.LayoutParams(-1, -2));
-        swipeStatus=text(content,"",14,false);
+        scratch.setHintTextColor(0xFF6B7794);
+        scratch.setTextColor(INK);
+        scratch.setTextSize(16);
+        scratch.setMinHeight(dp(52));
+        scratch.setPadding(dp(14), dp(12), dp(14), dp(12));
+        StateListDrawable background = new StateListDrawable();
+        background.addState(new int[]{android.R.attr.state_focused}, rounded(CARD, ACCENT, 2, 12));
+        background.addState(new int[]{}, rounded(CARD, 0xFF7683A6, 1, 12));
+        scratch.setBackground(background);
+        card.addView(scratch, lp(-1, -2, 12));
+
+        swipeStatus = text(card, "", 14, false, MUTED, 10);
         swipeStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        content.setFocusableInTouchMode(true);
-        content.requestFocus();
-        text(content, "Личный словарь", 19, true);
-        text(content, "Импортируйте .txt из экспорта или создайте файл в UTF-8 по примеру ниже. По одному слову на строку: ru или en, затем Tab (табуляция), затем слово; при желании ещё Tab и вес слова. Запятые не нужны.", 15, false);
-        text(content, DictionaryBackup.HEADER + "\nru\tёлочка\nen\tkeyboard\n" + DictionaryBackup.END, 15, false);
-        text(content, "Импорт добавляет новые слова и не удаляет уже сохранённые.", 15, false);
-        button(content, "Экспортировать словарь", v -> pickDictionaryFile(EXPORT_DICTIONARY));
-        button(content, "Импортировать словарь", v -> pickDictionaryFile(IMPORT_DICTIONARY));
-        button(content, "Очистить словарь", v -> confirmDictionaryClear());
-        dictionaryStatus = text(content, dictionaryMessage, 15, false);
+    }
+
+    private void buildDictionaryCard(LinearLayout content) {
+        LinearLayout card = card(content);
+        LinearLayout head = row(card, 0);
+        TextView title = new TextView(this);
+        title.setText("Словари");
+        title.setTextSize(18);
+        title.setTextColor(INK);
+        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
+        head.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        dictBadge = pill();
+        head.addView(dictBadge, new LinearLayout.LayoutParams(-2, -2));
+        text(card, "Свайп ищет слова в двух словарях: встроенном и личном. Оба работают без интернета, ничего не отправляют и не меняют раскладку.", 14, false, MUTED, 6);
+
+        LinearLayout builtIn = inset(card, 14);
+        text(builtIn, "Встроенный · около 434\u00A0000 слов", 15, true, INK, 0);
+        text(builtIn, "Около 299\u00A0000 русских и 134\u00A0000 английских словоформ входят в приложение вместе с частотой. Частые слова выигрывают, когда жест подходит к нескольким. Редкие формы почти не мешают: они срабатывают только при точном жесте.", 14, false, MUTED, 6);
+
+        LinearLayout personal = inset(card, 12);
+        text(personal, "Личный · до " + count(WordLexicon.CAP) + " слов на язык", 15, true, INK, 0);
+        text(personal, "Сюда попадают слова, которые вы сохранили кнопкой «+ слово» или импортировали из файла. У них повышенный приоритет в свайпе. Русские и английские слова хранятся на телефоне отдельно и остаются после обновления приложения. В полях паролей и в приватных полях других приложений слова не предлагаются.", 14, false, MUTED, 6);
+        dictCounts = text(personal, "", 14, true, ACCENT, 8);
+
+        divider(card, 18);
+        text(card, "Резервная копия и импорт", 16, true, INK, 14);
+        text(card, "Нужен файл .txt в UTF-8 с первой и последней строкой как в примере. В каждой строке: ru или en, Tab (табуляция), слово. По желанию добавьте ещё Tab и вес слова, число от 1 до " + count(WordLexicon.MAX_WEIGHT) + ". Без веса слову дают " + count(WordLexicon.MANUAL_WEIGHT) + ". Импорт добавляет слова и не удаляет сохранённые. Если слово уже есть, остаётся больший вес.", 14, false, MUTED, 4);
+        TextView example = text(card, DictionaryBackup.HEADER + "\nru\tёлочка\nru\tнейросеть\t25000\nen\tkeyboard\n" + DictionaryBackup.END,
+            13, false, INK, 10);
+        example.setTypeface(Typeface.MONOSPACE);
+        example.setBackground(rounded(INSET, INSET_LINE, 1, 12));
+        example.setPadding(dp(14), dp(12), dp(14), dp(12));
+        example.setTextIsSelectable(true);
+
+        LinearLayout actions = row(card, 4);
+        importButton = tonal(actions, "Импортировать", v -> pickDictionaryFile(IMPORT_DICTIONARY));
+        exportButton = tonal(actions, "Экспортировать", v -> pickDictionaryFile(EXPORT_DICTIONARY));
+        clearButton = button(card, "Очистить личный словарь", CARD, RED, RED, v -> confirmDictionaryClear());
+
+        dictionaryStatus = text(card, dictionaryMessage, 14, false, INK, 12);
+        dictionaryStatus.setBackground(rounded(TONAL, TONAL, 0, 12));
+        dictionaryStatus.setPadding(dp(14), dp(10), dp(14), dp(10));
+        dictionaryStatus.setVisibility(dictionaryMessage.isEmpty() ? View.GONE : View.VISIBLE);
         dictionaryStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        text(content, "Как диктовать", 19, true);
-        text(content, "В поле выше или в другом приложении нажмите микрофон справа от пробела, произнесите фразу и нажмите его снова. За раз до " + ModelSpec.MAX_SECONDS + " секунд. Текст не отправляется автоматически.", 15, false);
-        text(content, "RU/EN меняет раскладку, удержание «е» вводит «ё», двойной пробел ставит точку. Двойной Shift включает и выключает Caps Lock. Удерживайте ⌫ для посимвольного удаления. Удержите «123» и, не отрывая палец, проведите к нужному знаку. В разделе «123» клавиша «=\\<» открывает вторую страницу символов.", 15, false);
-        text(content, "Интернет нужен только для загрузки модели. Запись и текст не отправляются. В личном словаре хранятся слова, которые вы добавили через «+» или импортировали из файла. В полях пароля микрофон выключен.", 15, false);
-        setContentView(scroll);
-        scroll.requestApplyInsets();
+    }
+
+    private void buildGuideCard(LinearLayout content) {
+        LinearLayout card = card(content);
+        heading(card, "Жесты и приватность", 0);
+        guideRow(card, "Диктовка", "Нажмите микрофон справа от пробела, говорите и нажмите его снова. За раз до "
+            + ModelSpec.MAX_SECONDS + " секунд. Удержание микрофона отменяет запись. Текст не отправляется сам.", 12);
+        divider(card, 12);
+        guideRow(card, "Буквы и регистр", "RU/EN меняет раскладку. Удержание «е» вводит «ё». Двойной пробел ставит точку. Двойной Shift включает и выключает Caps Lock. Удержание ⌫ удаляет по одному символу.", 12);
+        divider(card, 12);
+        guideRow(card, "Символы", "Удержите «123», проведите к знаку и отпустите. Кнопка «=\\<» в разделе «123» открывает вторую страницу символов.", 12);
+        divider(card, 12);
+        guideRow(card, "Приватность", "Интернет нужен только для загрузки модели. Запись и текст не отправляются. В полях пароля микрофон выключен.", 12);
+    }
+
+    private void guideRow(LinearLayout card, String title, String body, int topDp) {
+        text(card, title, 15, true, INK, topDp);
+        text(card, body, 14, false, MUTED, 4);
+    }
+
+    private void refreshStatus() {
+        boolean modelReady = ModelStore.ready(this);
+        boolean permission = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+
+        if (modelReady) {
+            stylePill(modelPill, "Готова", GREEN_BG, GREEN_FG);
+            set(modelSub, "GigaAM v4 загружена. Диктовка работает без интернета.");
+        } else if (ModelStore.busy) {
+            stylePill(modelPill, "Загрузка", AMBER_BG, AMBER_FG);
+            set(modelSub, ModelStore.status);
+        } else {
+            stylePill(modelPill, "Не скачана", AMBER_BG, AMBER_FG);
+            set(modelSub, ModelStore.status.isEmpty()
+                ? "Нужна один раз, около 242 МБ. Дальше диктовка работает офлайн."
+                : ModelStore.status);
+        }
+        modelButton.setVisibility(modelReady ? View.GONE : View.VISIBLE);
+        enabledLook(modelButton, !ModelStore.busy && !modelReady);
+
+        if (permission) {
+            stylePill(micPill, "Разрешён", GREEN_BG, GREEN_FG);
+            set(micSub, "Микрофон включается только по нажатию на клавишу.");
+        } else {
+            stylePill(micPill, "Нужен доступ", AMBER_BG, AMBER_FG);
+            set(micSub, "Запись начинается только после нажатия на микрофон на клавиатуре.");
+        }
+        microphoneButton.setVisibility(permission ? View.GONE : View.VISIBLE);
+
+        int keyboard = keyboardState();
+        if (keyboard == 2) {
+            stylePill(imePill, "Активна", GREEN_BG, GREEN_FG);
+            set(imeSub, "ГигаКлавиатура сейчас основная.");
+            styleButton(imeSettingsButton, TONAL, TONAL, ACCENT);
+            styleButton(imePickButton, TONAL, TONAL, ACCENT);
+            imeSettingsButton.setVisibility(View.GONE);
+        } else if (keyboard == 1) {
+            stylePill(imePill, "Не выбрана", AMBER_BG, AMBER_FG);
+            set(imeSub, "Клавиатура включена, но сейчас используется другая.");
+            styleButton(imePickButton, ACCENT, ACCENT, Color.WHITE);
+            styleButton(imeSettingsButton, TONAL, TONAL, ACCENT);
+            imeSettingsButton.setVisibility(View.VISIBLE);
+        } else {
+            stylePill(imePill, "Выключена", AMBER_BG, AMBER_FG);
+            set(imeSub, "Включите ГигаКлавиатуру в настройках Android, затем выберите её.");
+            styleButton(imeSettingsButton, ACCENT, ACCENT, Color.WHITE);
+            styleButton(imePickButton, TONAL, TONAL, ACCENT);
+            imeSettingsButton.setVisibility(View.VISIBLE);
+        }
+
+        if (swipeStatus != null) {
+            String status;
+            if (!SwipePrefs.enabled(this)) status = "Свайп выключен. Включите переключатель выше.";
+            else {
+                status = SwipeStatus.get();
+                if (status == null || status.isEmpty()) status = "Проведите по буквам в поле выше.";
+            }
+            set(swipeStatus, status);
+        }
+        updateDictionaryViews();
+    }
+
+    private void updateDictionaryViews() {
+        if (dictBadge == null) return;
+        PersonalDictionary.LangLexicon ru = PersonalDictionary.wordsIfLoaded(true);
+        PersonalDictionary.LangLexicon en = PersonalDictionary.wordsIfLoaded(false);
+        boolean loaded = ru != null && en != null;
+        int r = loaded ? ru.size() : 0, e = loaded ? en.size() : 0;
+        if (!loaded) {
+            stylePill(dictBadge, "Загрузка", GRAY_BG, GRAY_FG);
+            set(dictCounts, "Загружаю личный словарь…");
+        } else if (r + e == 0) {
+            stylePill(dictBadge, "Личных нет", GRAY_BG, GRAY_FG);
+            set(dictCounts, "Пока пусто. Нажмите «+ слово» над клавишами или импортируйте файл.");
+        } else {
+            stylePill(dictBadge, "Личных: " + count(r + e), GREEN_BG, GREEN_FG);
+            set(dictCounts, "Сейчас: русских " + count(r) + ", английских " + count(e) + ".");
+        }
+        enabledLook(importButton, !dictionaryBusy);
+        enabledLook(exportButton, !dictionaryBusy && loaded);
+        enabledLook(clearButton, !dictionaryBusy && loaded && r + e > 0);
+        if (dictionaryStatus != null) {
+            set(dictionaryStatus, dictionaryMessage);
+            dictionaryStatus.setVisibility(dictionaryMessage.isEmpty() ? View.GONE : View.VISIBLE);
+        }
     }
 
     private void dictionaryStatus(String message) {
         dictionaryMessage = message;
-        dictionaryStatus.setText(message);
+        updateDictionaryViews();
     }
 
     private void pickDictionaryFile(int request) {
@@ -187,8 +566,8 @@ public final class SetupActivity extends Activity {
                     }
                     int added = PersonalDictionary.mergeBlocking(SetupActivity.this, incoming);
                     ui.post(() -> finishDictionaryOperation(added < 0
-                        ? "Словарь не изменён: максимум " + WordLexicon.CAP + " слов на язык."
-                        : added == 0 ? "Новых слов в файле нет." : "Добавлено слов: " + added));
+                        ? "Словарь не изменён: максимум " + count(WordLexicon.CAP) + " слов на язык."
+                        : added == 0 ? "Новых слов в файле нет." : "Добавлено слов: " + count(added)));
                 }
             } catch (IOException | SecurityException e) {
                 ui.post(() -> finishDictionaryOperation(export
@@ -205,15 +584,23 @@ public final class SetupActivity extends Activity {
 
     private void confirmDictionaryClear() {
         if (dictionaryBusy) return;
-        if (PersonalDictionary.isEmptyBlocking(this)) {
+        PersonalDictionary.LangLexicon ru = PersonalDictionary.wordsIfLoaded(true);
+        PersonalDictionary.LangLexicon en = PersonalDictionary.wordsIfLoaded(false);
+        if (ru == null || en == null) {
+            dictionaryStatus("Личный словарь ещё загружается. Повторите через секунду.");
+            return;
+        }
+        if (ru.isEmpty() && en.isEmpty()) {
             dictionaryStatus("Личный словарь уже пуст.");
             return;
         }
         new AlertDialog.Builder(this)
             .setTitle("Очистить личный словарь?")
-            .setMessage("Удалятся все добавленные русские и английские слова. Встроенные словари не изменятся. Вернуть слова можно только из файла экспорта.")
+            .setMessage("Удалятся сохранённые и импортированные слова: русских " + count(ru.size())
+                + ", английских " + count(en.size()) + ". Встроенный словарь не изменится. "
+                + "Вернуть личные слова можно только из файла экспорта.")
             .setNegativeButton("Отмена", null)
-            .setPositiveButton("Очистить", (dialog, which) -> {
+            .setPositiveButton("Очистить словарь", (dialog, which) -> {
                 if (dictionaryBusy) return;
                 PersonalDictionary.clear(this);
                 dictionaryStatus("Личный словарь очищен.");
@@ -223,4 +610,8 @@ public final class SetupActivity extends Activity {
 
     @Override protected void onResume() { super.onResume(); ui.removeCallbacks(refresh); refresh.run(); }
     @Override protected void onPause() { ui.removeCallbacks(refresh); super.onPause(); }
+    @Override protected void onDestroy() {
+        PersonalDictionary.removeListener(dictionaryListener);
+        super.onDestroy();
+    }
 }
