@@ -2,9 +2,12 @@ package com.dot.gigaime;
 
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
+import android.graphics.RectF;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -19,6 +22,8 @@ final class SwipeBoard extends LinearLayout {
     interface Listener {
         void onSwipe(List<SwipeDecoder.Point> trace, Map<Character, SwipeDecoder.Point> keyCenters);
         void onKeyboardLayout(Map<Character, SwipeDecoder.Point> keyCenters);
+        String[] holdOptions(char c);
+        void onHoldChoice(String text);
     }
     private final Listener listener;
     private final HeldKeys held;
@@ -28,9 +33,20 @@ final class SwipeBoard extends LinearLayout {
     private final Path path = new Path();
     private final float density;
     private final GlideMotion motion;
+    private final int slopPx;
     private boolean captured, swiping, enabled = true;
     private int pointer;
     private float lastX, lastY;
+    private View holdKey;
+    private String[] holdOpts;
+    private int holdSel = -1;
+    private boolean holding;
+    private MotionEvent downEvent;
+    private final RectF popup = new RectF();
+    private float cellW, cellH;
+    private final Runnable holdTimer = this::fireHold;
+    private final Paint popupFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint popupText = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     SwipeBoard(Context context, Listener listener, HeldKeys.Action heldAction) {
         super(context);
@@ -38,14 +54,17 @@ final class SwipeBoard extends LinearLayout {
         this.held=new HeldKeys(this,heldAction);
         setOrientation(VERTICAL);
         density = getResources().getDisplayMetrics().density;
-        motion = new GlideMotion(Math.max(ViewConfiguration.get(context).getScaledTouchSlop(), 8 * density));
+        slopPx = ViewConfiguration.get(context).getScaledTouchSlop();
+        motion = new GlideMotion(Math.max(slopPx, 8 * density));
+        popupText.setTextAlign(Paint.Align.CENTER);
         trail.setColor(0xBA4059D0); trail.setStrokeWidth(4*density);
         trail.setStyle(Paint.Style.STROKE); trail.setStrokeCap(Paint.Cap.ROUND);
         trail.setStrokeJoin(Paint.Join.ROUND);
     }
     void setSwipeEnabled(boolean enabled) { this.enabled = enabled; if (!enabled) cancelTrace(); }
-    void resetLetters() { cancelTrace(); letters.clear(); held.clearKeys(); }
+    void resetLetters() { cancelTrace(); letters.clear(); held.clearKeys(); cancelHold(); }
     void holdDelete(View key) { held.deleteKey(key); }
+    void holdSpace(View key) { held.spaceKey(key); }
     void holdSymbols(View key) { held.quickKey(key); }
     void quickSymbol(View key,String symbol) { held.symbolKey(key,symbol); }
     void cancelHeld() { held.cancel(); }
@@ -120,6 +139,57 @@ final class SwipeBoard extends LinearLayout {
         cancel.setAction(MotionEvent.ACTION_CANCEL);
         try { super.dispatchTouchEvent(cancel); } finally { cancel.recycle(); }
     }
+    private void armHold(MotionEvent e) {
+        float px=e.getX()+rawOffsetX(e), py=e.getY()+rawOffsetY(e);
+        for(Map.Entry<Character,View> entry:letters.entrySet()) {
+            Rect r=bounds(entry.getValue());
+            if(r.isEmpty() || !r.contains((int)px,(int)py)) continue;
+            String[] opts=listener.holdOptions(entry.getKey());
+            if(opts==null || opts.length==0) return;
+            holdKey=entry.getValue(); holdOpts=opts;
+            downEvent=MotionEvent.obtain(e);
+            postDelayed(holdTimer,ViewConfiguration.get(getContext()).getLongPressTimeout());
+            return;
+        }
+    }
+    private void cancelHoldTimer() {
+        removeCallbacks(holdTimer);
+        holdKey=null; holdOpts=null;
+        if(downEvent!=null) { downEvent.recycle(); downEvent=null; }
+    }
+    private void cancelHold() { cancelHoldTimer(); holding=false; holdSel=-1; invalidate(); }
+    private void fireHold() {
+        if(holdKey==null) return;
+        holding=true; holdSel=0;
+        if(downEvent!=null) cancelChild(downEvent);
+        cancelTrace();
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        Rect r=bounds(holdKey);
+        cellW=r.width(); cellH=40*density;
+        float w=cellW*holdOpts.length, left=r.left;
+        if(left+w>getWidth()) left=Math.max(0,getWidth()-w);
+        float top=Math.max(r.top-cellH-2*density,-getTop());
+        popup.set(left,top,left+w,top+cellH);
+        invalidate();
+    }
+    private boolean handleHold(MotionEvent e,int action) {
+        int idx=e.findPointerIndex(pointer);
+        if(action==MotionEvent.ACTION_MOVE && idx>=0) {
+            float px=e.getX(idx)+rawOffsetX(e), py=e.getY(idx)+rawOffsetY(e);
+            holdSel=py>=popup.top-cellH && py<=popup.bottom+cellH
+                ? Math.min(holdOpts.length-1,Math.max(0,(int)((px-popup.left)/cellW))) : -1;
+            invalidate();
+            return true;
+        }
+        if(action==MotionEvent.ACTION_UP) {
+            String pick=holdSel>=0 && holdSel<holdOpts.length ? holdOpts[holdSel] : null;
+            cancelHold();
+            if(pick!=null) listener.onHoldChoice(pick);
+            return true;
+        }
+        if(action==MotionEvent.ACTION_CANCEL || action==MotionEvent.ACTION_POINTER_DOWN) { cancelHold(); return true; }
+        return true;
+    }
     @Override public boolean dispatchTouchEvent(MotionEvent e) {
         int action=e.getActionMasked();
         if(held.handle(e)) {
@@ -129,8 +199,23 @@ final class SwipeBoard extends LinearLayout {
             }
             return true;
         }
+        if(holding) return handleHold(e,action);
+        if(holdKey!=null) {
+            if(action==MotionEvent.ACTION_UP || action==MotionEvent.ACTION_CANCEL
+                    || action==MotionEvent.ACTION_POINTER_DOWN) cancelHoldTimer();
+            else if(action==MotionEvent.ACTION_MOVE) {
+                int idx=e.findPointerIndex(pointer);
+                if(idx>=0) {
+                    float px=e.getX(idx)+rawOffsetX(e), py=e.getY(idx)+rawOffsetY(e);
+                    Rect r=bounds(holdKey);
+                    if(px<r.left-slopPx || py<r.top-slopPx || px>=r.right+slopPx || py>=r.bottom+slopPx)
+                        cancelHoldTimer();
+                }
+            }
+        }
         if (action==MotionEvent.ACTION_DOWN) {
             begin(e);
+            armHold(e);
             return super.dispatchTouchEvent(e) || motion.armed();
         }
         if (action==MotionEvent.ACTION_CANCEL || action==MotionEvent.ACTION_POINTER_DOWN) {
@@ -158,6 +243,7 @@ final class SwipeBoard extends LinearLayout {
             boolean crossed=sample(e,index);
             if (!captured && crossed) {
                 captured=true; swiping=true;
+                cancelHoldTimer();
                 SwipeStatus.set("Жест захвачен. Отпусти палец на последней букве.");
                 cancelChild(e);
                 if(getParent()!=null) getParent().requestDisallowInterceptTouchEvent(true);
@@ -200,11 +286,30 @@ final class SwipeBoard extends LinearLayout {
 
     @Override protected void onDetachedFromWindow() {
         held.cancel();
+        cancelHold();
         super.onDetachedFromWindow();
     }
 
     @Override protected void dispatchDraw(Canvas canvas) {
         super.dispatchDraw(canvas);
         if (swiping) canvas.drawPath(path, trail);
+        if (!holding || holdOpts == null) return;
+        float radius=8*density;
+        popupFill.setStyle(Paint.Style.FILL); popupFill.setColor(Color.WHITE);
+        canvas.drawRoundRect(popup,radius,radius,popupFill);
+        if(holdSel>=0) {
+            popupFill.setColor(0xFF364CB4);
+            canvas.drawRoundRect(popup.left+holdSel*cellW,popup.top,
+                popup.left+(holdSel+1)*cellW,popup.bottom,radius,radius,popupFill);
+        }
+        popupFill.setStyle(Paint.Style.STROKE); popupFill.setStrokeWidth(density);
+        popupFill.setColor(0xFFDCE3F4);
+        canvas.drawRoundRect(popup,radius,radius,popupFill);
+        popupText.setTextSize(18*density);
+        float ty=popup.centerY()-(popupText.ascent()+popupText.descent())/2;
+        for(int i=0;i<holdOpts.length;i++) {
+            popupText.setColor(i==holdSel ? Color.WHITE : 0xFF18223C);
+            canvas.drawText(holdOpts[i],popup.left+(i+.5f)*cellW,ty,popupText);
+        }
     }
 }

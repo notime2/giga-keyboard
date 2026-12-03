@@ -38,7 +38,7 @@ public final class ImeFlowTest extends Instrumentation {
             if(holds) {
                 focus(app.normal);
                 testHolds();
-                out.putString("stream","\nPASS: short and repeating delete, grapheme delete, 123 hold-and-slide, cancelled release, normal 123 tap.\n");
+                out.putString("stream","\nPASS: short and repeating delete, grapheme delete, 123 hold-and-slide, cancelled release, normal 123 tap, letter-hold popup (ё, @).\n");
                 finish(-1,out);
                 return;
             }
@@ -123,26 +123,41 @@ public final class ImeFlowTest extends Instrumentation {
         // Android 9's accessibility cache can be stale while a pointer is still down.
         SystemClock.sleep(1850);
         int ry=Math.round(opener.exactCenterY()-2*(opener.exactCenterY()-del.exactCenterY()));
-        Rect ruble=new Rect(opener.left,ry,opener.left+Math.round(opener.width()*.69f),ry+1);
+        Rect sign=new Rect(opener.left,ry,opener.left+Math.round(opener.width()*.69f),ry+1);
         for(int i=1;i<=4;i++) {
             float f=i/4f;
-            inject(down,MotionEvent.ACTION_MOVE,opener.exactCenterX()*(1-f)+ruble.exactCenterX()*f,
-                opener.exactCenterY()*(1-f)+ruble.exactCenterY()*f);
+            inject(down,MotionEvent.ACTION_MOVE,opener.exactCenterX()*(1-f)+sign.exactCenterX()*f,
+                opener.exactCenterY()*(1-f)+sign.exactCenterY()*f);
         }
-        inject(down,MotionEvent.ACTION_UP,ruble.exactCenterX(),ruble.exactCenterY());
-        expect("₽");
+        inject(down,MotionEvent.ACTION_UP,sign.exactCenterX(),sign.exactCenterY());
+        expect("@");
         opener=find("123"); // Quick overlay must be gone.
         down=SystemClock.uptimeMillis();
         inject(down,MotionEvent.ACTION_DOWN,opener.exactCenterX(),opener.exactCenterY());
         SystemClock.sleep(1850); // Hold matured; lift on the original (non-symbol) position.
         inject(down,MotionEvent.ACTION_UP,opener.exactCenterX(),opener.exactCenterY());
-        find("123"); expect("₽");
+        find("123"); expect("@");
         gesture(new Rect[]{find("123")},60);
         find("5"); // Short 123 still opens page 1.
-        expect("₽");
+        expect("@");
+        tap("АБВ"); // Back to the letter page.
+        clear();
+        Rect letter=find("е");
+        down=SystemClock.uptimeMillis();
+        inject(down,MotionEvent.ACTION_DOWN,letter.exactCenterX(),letter.exactCenterY());
+        SystemClock.sleep(1400);
+        inject(down,MotionEvent.ACTION_UP,letter.exactCenterX(),letter.exactCenterY());
+        expect("ё");
+        clear();
+        letter=find("ф");
+        down=SystemClock.uptimeMillis();
+        inject(down,MotionEvent.ACTION_DOWN,letter.exactCenterX(),letter.exactCenterY());
+        SystemClock.sleep(1400);
+        inject(down,MotionEvent.ACTION_UP,letter.exactCenterX(),letter.exactCenterY());
+        expect("@");
     }
     private void testIdleLamp() {
-        Rect mic=find("Начать диктовку");
+        Rect mic=find("Начать диктовку. Удерживайте, чтобы говорить, пока держите");
         android.graphics.Bitmap screenshot=ui.takeScreenshot();
         if(screenshot==null) throw new AssertionError("No screenshot");
         float d=app.getResources().getDisplayMetrics().density;

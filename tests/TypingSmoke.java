@@ -177,5 +177,37 @@ public final class TypingSmoke {
         }
         System.out.println("Caps Lock, gesture activation and symbols passed");
         System.out.println("Double space eligibility passed");
+        require(DeleteRule.wordUnits("привет мир  ") == 5, "trailing spaces + word");
+        require(DeleteRule.wordUnits("слово, ") == 2, "trailing spaces + one punctuation mark");
+        require(DeleteRule.wordUnits("don't") == 5, "apostrophe inside word");
+        require(DeleteRule.wordUnits("a\uD83D\uDE00") == 2, "emoji surrogate pair stays whole");
+        require(DeleteRule.wordUnits("") == 0, "empty input");
+        require(DeleteRule.wordUnits("текст") == 5, "plain word");
+        require(DeleteRule.wordUnits("  ") == 2, "only whitespace");
+        MicGesture g = new MicGesture();
+        require(g.down(0, MicGesture.State.IDLE) == MicGesture.Act.START, "PTT starts on down");
+        require(g.up(200) == MicGesture.Act.NONE, "short press is a hands-free tap");
+        require(g.down(500, MicGesture.State.IDLE) == MicGesture.Act.START, "next hold starts again");
+        require(g.up(900) == MicGesture.Act.STOP, "hold release stops");
+        require(g.down(2000, MicGesture.State.RECORDING) == MicGesture.Act.NONE, "tap during recording only arms stop");
+        require(g.up(2100) == MicGesture.Act.STOP, "tap release stops recording");
+        require(g.down(3000, MicGesture.State.DECODING) == MicGesture.Act.NONE, "decoding ignores down");
+        require(g.up(3100) == MicGesture.Act.NONE, "decoding ignores up");
+        System.out.println("Mic gesture and word-delete rules passed");
+        require(Arrays.equals(LetterSymbols.options('е', true, false, true), new String[]{"ё","5"}), "е RU no number row");
+        require(Arrays.equals(LetterSymbols.options('е', true, true, true), new String[]{"ё","["}), "е RU with number row");
+        require(Arrays.equals(LetterSymbols.options('а', true, false, true), new String[]{"_"}), "а RU -> _");
+        require(LetterSymbols.options('ъ', true, false, true).length == 0, "ъ has no symbol");
+        require(Arrays.equals(LetterSymbols.options('q', false, true, true), new String[]{"%"}), "q EN number row -> %");
+        require(Arrays.equals(LetterSymbols.options('q', false, false, true), new String[]{"1"}), "q EN -> 1");
+        require(Arrays.equals(LetterSymbols.options('m', false, false, true), new String[]{"?"}), "m EN -> ?");
+        require(Arrays.equals(LetterSymbols.options('в', true, false, true), new String[]{"₽"}), "в RU -> ₽");
+        require(Arrays.equals(LetterSymbols.options('е', true, false, false), new String[]{"ё"}), "е keeps ё when hints off");
+        require(LetterSymbols.options('а', true, false, false).length == 0, "hints off -> no options");
+        require("5".equals(LetterSymbols.hint('е', true, false, true)) && "[".equals(LetterSymbols.hint('е', true, true, true)),
+            "е hint is its symbol, not ё");
+        require(LetterSymbols.hint('е', true, false, false) == null && LetterSymbols.hint('ъ', true, false, true) == null,
+            "no hints when off or missing");
+        System.out.println("Letter symbol table passed");
     }
 }
