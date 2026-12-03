@@ -345,7 +345,39 @@ public final class SetupActivity extends Activity {
         glide.setChecked(SwipePrefs.enabled(this));
         glide.setOnCheckedChangeListener((v, checked) -> SwipePrefs.enabled(this, checked));
         card.addView(glide, lp(-1, -2, 6));
-        text(card, "Выберите ГигаКлавиатуру, коснитесь поля ниже и проведите по буквам «п-р-и-в-е-т» одним движением. Когда отпустите палец, появится слово.", 14, false, MUTED, 4);
+        Switch wordDelete = new Switch(this);
+        wordDelete.setText("Удерживать ⌫: сначала символы, потом слова");
+        wordDelete.setTextSize(16);
+        wordDelete.setTextColor(INK);
+        wordDelete.setMinHeight(dp(48));
+        wordDelete.setThumbTintList(new ColorStateList(states, new int[]{ACCENT, 0xFF8A96B8}));
+        wordDelete.setTrackTintList(new ColorStateList(states, new int[]{0x66364CB4, 0x558A96B8}));
+        wordDelete.setChecked(SwipePrefs.deleteWords(this));
+        wordDelete.setOnCheckedChangeListener((v, checked) -> SwipePrefs.deleteWords(this, checked));
+        card.addView(wordDelete, lp(-1, -2, 6));
+        text(card, "Выключено: по одному символу до отпускания.", 14, false, MUTED, 4);
+        Switch numbers = new Switch(this);
+        numbers.setText("Ряд цифр над буквами");
+        numbers.setTextSize(16);
+        numbers.setTextColor(INK);
+        numbers.setMinHeight(dp(48));
+        numbers.setThumbTintList(new ColorStateList(states, new int[]{ACCENT, 0xFF8A96B8}));
+        numbers.setTrackTintList(new ColorStateList(states, new int[]{0x66364CB4, 0x558A96B8}));
+        numbers.setChecked(SwipePrefs.numberRow(this));
+        numbers.setOnCheckedChangeListener((v, checked) -> SwipePrefs.numberRow(this, checked));
+        card.addView(numbers, lp(-1, -2, 6));
+        Switch letterSyms = new Switch(this);
+        letterSyms.setText("Символы на буквах (удержание)");
+        letterSyms.setTextSize(16);
+        letterSyms.setTextColor(INK);
+        letterSyms.setMinHeight(dp(48));
+        letterSyms.setThumbTintList(new ColorStateList(states, new int[]{ACCENT, 0xFF8A96B8}));
+        letterSyms.setTrackTintList(new ColorStateList(states, new int[]{0x66364CB4, 0x558A96B8}));
+        letterSyms.setChecked(SwipePrefs.letterSymbols(this));
+        letterSyms.setOnCheckedChangeListener((v, checked) -> SwipePrefs.letterSymbols(this, checked));
+        card.addView(letterSyms, lp(-1, -2, 6));
+        text(card, "Подсказка в углу клавиши. Удержите букву и отпустите или проведите к нужному знаку.", 14, false, MUTED, 4);
+        text(card, "Выберите ГигаКлавиатуру, коснитесь поля ниже и проведите по буквам «п-р-и-в-е-т» одним движением. Когда отпустите палец, появится слово.", 14, false, MUTED, 8);
 
         EditText scratch = new EditText(this);
         scratch.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
@@ -418,10 +450,10 @@ public final class SetupActivity extends Activity {
     private void buildGuideCard(LinearLayout content) {
         LinearLayout card = card(content);
         heading(card, "Жесты и приватность", 0);
-        guideRow(card, "Диктовка", "Нажмите микрофон справа от пробела, говорите и нажмите его снова. За раз до "
-            + ModelSpec.MAX_SECONDS + " секунд. Удержание микрофона отменяет запись. Текст не отправляется сам.", 12);
+        guideRow(card, "Диктовка", "Нажмите микрофон справа от пробела, говорите и нажмите его снова — или держите микрофон, пока говорите. За раз до "
+            + ModelSpec.MAX_SECONDS + " секунд. Кнопка «✕» в панели прерывает диктовку. Текст не отправляется сам.", 12);
         divider(card, 12);
-        guideRow(card, "Буквы и регистр", "RU/EN меняет раскладку. Удержание «е» вводит «ё». Двойной пробел ставит точку. Двойной Shift включает и выключает Caps Lock. Удержание ⌫ удаляет по одному символу.", 12);
+        guideRow(card, "Буквы и регистр", "RU/EN меняет раскладку. Удержание «е» вводит «ё». Двойной пробел ставит точку. Двойной Shift включает и выключает Caps Lock. Удержание ⌫ удаляет символы или слова по настройке. Скольжение по пробелу двигает курсор.", 12);
         divider(card, 12);
         guideRow(card, "Символы", "Удержите «123», проведите к знаку и отпустите. Кнопка «=\\<» в разделе «123» открывает вторую страницу символов.", 12);
         divider(card, 12);

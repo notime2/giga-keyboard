@@ -13,35 +13,39 @@ final class HeldKeys {
     interface Action {
         boolean startHold();
         boolean validHold();
-        boolean repeatDelete();
+        long repeatDelete(int index);
+        void moveCursor(int dir);
         void showQuickSymbols();
         void hideQuickSymbols(String choice);
         void endHold();
     }
 
-    private static final long DELETE_DELAY = 360, DELETE_INTERVAL = 76, SYMBOL_DELAY = 190;
+    static final long DELETE_DELAY = 360, DELETE_INTERVAL = 76, SYMBOL_DELAY = 190;
     private final View board;
     private final Action action;
     private final int slop;
+    private final float step;
     private final Map<View,String> symbols = new LinkedHashMap<>();
-    private View deleteKey, quickKey, originalKey, highlighted;
+    private View deleteKey, quickKey, spaceKey, originalKey, highlighted;
     private Rect originalBounds;
-    private boolean owns, deleting, repeating, expanded;
-    private int pointer;
-    private float x,y;
+    private boolean owns, deleting, repeating, expanded, spacing, cursorMode;
+    private int pointer, repeats;
+    private float x,y,downX,lastStep;
     private final int[] location = new int[2];
     private final Runnable timer = this::onTimer;
 
     HeldKeys(View board, Action action) {
         this.board=board; this.action=action;
         slop=ViewConfiguration.get(board.getContext()).getScaledTouchSlop();
+        step=10*board.getResources().getDisplayMetrics().density;
     }
     void clearKeys() {
         highlight(null);
-        deleteKey=null; quickKey=null; symbols.clear();
+        deleteKey=null; quickKey=null; spaceKey=null; symbols.clear();
     }
     void deleteKey(View key) { deleteKey=key; }
     void quickKey(View key) { quickKey=key; }
+    void spaceKey(View key) { spaceKey=key; }
     void symbolKey(View key,String text) { symbols.put(key,text); }
     boolean expanded() { return expanded; }
 
@@ -75,7 +79,9 @@ final class HeldKeys {
         }
         if(deleting) {
             repeating=true;
-            if(action.repeatDelete()) board.postDelayed(timer,DELETE_INTERVAL);
+            long next=action.repeatDelete(repeats++);
+            if(next>0) board.postDelayed(timer,next);
+            else finish(null,false);
         } else {
             expanded=true;
             originalKey.setPressed(false);
@@ -91,13 +97,15 @@ final class HeldKeys {
         if(type==MotionEvent.ACTION_DOWN) {
             cancel();
             owns=false; x=event.getRawX(); y=event.getRawY();
-            View key=hit(deleteKey,x,y) ? deleteKey : hit(quickKey,x,y) ? quickKey : null;
-            if(SwipeStatus.debug) SwipeStatus.trace("held down: key="+(key==null ? "none" : key==deleteKey ? "delete" : "123")+" raw="+x+","+y);
+            View key=hit(deleteKey,x,y) ? deleteKey : hit(quickKey,x,y) ? quickKey : hit(spaceKey,x,y) ? spaceKey : null;
+            if(SwipeStatus.debug) SwipeStatus.trace("held down: key="+(key==null ? "none" : key==deleteKey ? "delete" : key==spaceKey ? "space" : "123")+" raw="+x+","+y);
             if(key==null || !action.startHold()) return false;
             pointer=event.getPointerId(0); owns=true;
-            originalKey=key; originalBounds=bounds(key); deleting=key==deleteKey;
+            originalKey=key; originalBounds=bounds(key); deleting=key==deleteKey; spacing=key==spaceKey;
+            downX=x; repeats=0; cursorMode=false;
             key.setPressed(true);
-            board.postDelayed(timer,deleting ? DELETE_DELAY : SYMBOL_DELAY);
+            if(deleting) board.postDelayed(timer,DELETE_DELAY);
+            else if(key==quickKey) board.postDelayed(timer,SYMBOL_DELAY);
             return true;
         }
         if(!owns) return false;
@@ -110,12 +118,26 @@ final class HeldKeys {
         // Single pointer is guaranteed; multi-touch disarms the entire stream.
         x=event.getRawX(); y=event.getRawY();
         if(type==MotionEvent.ACTION_MOVE) {
-            if(expanded) refreshHighlight();
+            if(spacing) {
+                if(!cursorMode && Math.abs(x-downX)>slop) {
+                    cursorMode=true; lastStep=x;
+                    if(originalKey!=null) originalKey.setPressed(false);
+                }
+                if(cursorMode) {
+                    float dx=x-lastStep;
+                    while(Math.abs(dx)>=step) {
+                        int dir=dx>0 ? 1 : -1;
+                        action.moveCursor(dir);
+                        lastStep+=dir*step; dx=x-lastStep;
+                    }
+                } else if(originalKey!=null && !inside(originalBounds,x,y,slop)) finish(null,false);
+            }
+            else if(expanded) refreshHighlight();
             else if(originalKey!=null && !inside(originalBounds,x,y,slop)) finish(null,false);
         } else if(type==MotionEvent.ACTION_UP) {
             if(expanded) finish(symbols.get(chosen()),false);
             else {
-                boolean tap=originalKey!=null && !repeating && inside(originalBounds,x,y,slop);
+                boolean tap=originalKey!=null && !repeating && !cursorMode && inside(originalBounds,x,y,slop);
                 finish(null,tap);
             }
             owns=false;
@@ -128,6 +150,7 @@ final class HeldKeys {
         View original=originalKey;
         boolean wasExpanded=expanded;
         originalKey=null; originalBounds=null; expanded=false; deleting=false; repeating=false;
+        spacing=false; cursorMode=false;
         if(original!=null) original.setPressed(false);
         highlight(null);
         if(wasExpanded) action.hideQuickSymbols(choice);

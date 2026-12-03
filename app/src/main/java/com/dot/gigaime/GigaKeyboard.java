@@ -1,25 +1,35 @@
 package com.dot.gigaime;
 
 import android.Manifest;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.text.TextUtils;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.inputmethodservice.InputMethodService;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioRecord;
+import android.media.AudioRecordingConfiguration;
 import android.media.MediaRecorder;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.Window;
+import android.view.WindowManager;
 import android.icu.text.BreakIterator;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
@@ -69,6 +79,16 @@ public final class GigaKeyboard extends InputMethodService {
         }
     }
     private SwipeChoices currentChoices;
+    private DictationUndo undo;
+    private static final class DictationUndo {
+        final InputConnection connection;
+        final EditorInfo editor;
+        final String inserted;
+        final int expectedEnd;
+        DictationUndo(InputConnection connection,EditorInfo editor,String inserted,int expectedEnd) {
+            this.connection=connection; this.editor=editor; this.inserted=inserted; this.expectedEnd=expectedEnd;
+        }
+    }
     private static final class SwipeChoices {
         final InputConnection connection;
         final EditorInfo editor;
@@ -81,6 +101,8 @@ public final class GigaKeyboard extends InputMethodService {
     private SwipeBoard letters;
     private MicKey mic;
     private VoiceIndicator indicator;
+    private TextView abortDictation;
+    private final MicGesture micGesture = new MicGesture();
     private final ExecutorService swipeWorker = Executors.newSingleThreadExecutor();
     private final AtomicReferenceArray<SwipeTemplate> swipeCache = new AtomicReferenceArray<>(2);
     private final String[] geometryRequested = new String[2]; // main thread
@@ -100,15 +122,23 @@ public final class GigaKeyboard extends InputMethodService {
     private int cursor = -1, expectedSpaceCursor = -1, expectedAutoSpaceCursor = -1;
     private String message = "";
     private boolean russian = true, shift, symbols, decoding, destroyed;
+    private boolean deleteWords, numberRow, letterSymbols;
+    private int keyH = 43;
     private Session active;
+    private String pendingDictation;
+    private long pendingSince;
+    private static final long PENDING_TTL = 120_000;
     private GigaEngine engine; // worker-thread only
 
     private final SharedPreferences.OnSharedPreferenceChangeListener swipePrefListener = (prefs, key) -> {
         if (destroyed) return;
         swipeEnabled=SwipePrefs.enabled(this);
+        deleteWords=SwipePrefs.deleteWords(this);
+        numberRow=SwipePrefs.numberRow(this);
+        letterSymbols=SwipePrefs.letterSymbols(this);
         if(!swipeEnabled && pendingSwipe!=0) { ++editGeneration; pendingSwipe=0; }
         renderStatus();
-        if(letters!=null) letters.requestLayout();
+        if(letters!=null) drawKeys();
     };
     private final PersonalDictionary.Listener dictionaryListener = () -> {
         if (destroyed) return;
@@ -164,7 +194,8 @@ public final class GigaKeyboard extends InputMethodService {
     @Override public View onCreateInputView() {
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(3), dp(4), dp(3), dp(4));
+        root.setClipChildren(false); root.setClipToPadding(false);
+        root.setFitsSystemWindows(true);
         root.setBackgroundColor(BG);
         FrameLayout strip=new FrameLayout(this);
         GradientDrawable tint=new GradientDrawable();
@@ -174,19 +205,51 @@ public final class GigaKeyboard extends InputMethodService {
         strip.addView(candidateBar,new FrameLayout.LayoutParams(-1,-1));
         indicator=new VoiceIndicator(this);
         strip.addView(indicator,new FrameLayout.LayoutParams(-1,-1));
+        abortDictation=new TextView(this);
+        abortDictation.setText("✕"); abortDictation.setTextColor(INK); abortDictation.setTextSize(15);
+        abortDictation.setGravity(Gravity.CENTER);
+        abortDictation.setContentDescription("Прервать диктовку");
+        abortDictation.setClickable(true); abortDictation.setFocusable(true);
+        GradientDrawable abortBg=new GradientDrawable();
+        abortBg.setColor(0xFFF2F5FC); abortBg.setCornerRadius(dp(8));
+        abortDictation.setBackground(new RippleDrawable(ColorStateList.valueOf(0x273C52CA),abortBg,null));
+        FrameLayout.LayoutParams abortLp=new FrameLayout.LayoutParams(dp(CHIP_HEIGHT),dp(CHIP_HEIGHT),Gravity.RIGHT|Gravity.CENTER_VERTICAL);
+        abortLp.rightMargin=dp(4);
+        strip.addView(abortDictation,abortLp);
+        abortDictation.setOnClickListener(v -> discard());
+        abortDictation.setVisibility(View.GONE);
         swipeEnabled = SwipePrefs.enabled(this);
+        deleteWords = SwipePrefs.deleteWords(this);
+        numberRow = SwipePrefs.numberRow(this);
+        letterSymbols = SwipePrefs.letterSymbols(this);
         letters = new SwipeBoard(this, new SwipeBoard.Listener() {
             @Override public void onSwipe(List<SwipeDecoder.Point> trace, Map<Character,SwipeDecoder.Point> centers) {
                 commitSwipe(trace, centers);
             }
             @Override public void onKeyboardLayout(Map<Character,SwipeDecoder.Point> centers) { warmSwipe(centers); }
+            @Override public String[] holdOptions(char c) {
+                if (symbols) return new String[0];
+                String[] opts = LetterSymbols.options(c, russian, numberRow, letterSymbols);
+                if (!shift || opts.length == 0) return opts;
+                String[] shifted = opts.clone();
+                for (int i = 0; i < shifted.length; i++)
+                    if (shifted[i].length() == 1 && Character.isLetter(shifted[i].charAt(0)))
+                        shifted[i] = shifted[i].toUpperCase(Locale.ROOT);
+                return shifted;
+            }
+            @Override public void onHoldChoice(String text) { insert(text); }
         }, new HeldKeys.Action() {
             @Override public boolean startHold() {
                 heldConnection=getCurrentInputConnection(); heldEditor=getCurrentInputEditorInfo();
                 return validHold();
             }
             @Override public boolean validHold() { return heldEditorStillActive(); }
-            @Override public boolean repeatDelete() { return deleteOne(); }
+            @Override public long repeatDelete(int index) { return repeatDeleteImpl(index); }
+            @Override public void moveCursor(int dir) {
+                edited();
+                sendDownUpKeyEvents(dir<0 ? KeyEvent.KEYCODE_DPAD_LEFT : KeyEvent.KEYCODE_DPAD_RIGHT);
+                if(root!=null) root.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            }
             @Override public void showQuickSymbols() { openQuickSymbols(); }
             @Override public void hideQuickSymbols(String choice) { closeQuickSymbols(choice); }
             @Override public void endHold() { heldConnection=null; heldEditor=null; }
@@ -199,15 +262,23 @@ public final class GigaKeyboard extends InputMethodService {
     private void drawKeys() {
         if (letters == null) return;
         letters.resetLetters(); letters.removeAllViews();
+        keyH = symbols && numberRow ? 54 : 43;
         if (symbols) {
             String[] rows=SymbolPages.rows(symbolPage);
             charRow(rows[0]); charRow(rows[1]);
             LinearLayout r=row(); letters.addView(r);
             button(r, symbolPage==1 ? "=\\<" : "123", symbolPage==1 ? "Дополнительные символы" : "Назад к цифрам",
-                1.45f,43,SECONDARY,INK,14,() -> { edited(); symbolPage=symbolPage==1 ? 2 : 1; drawKeys(); });
+                1.45f,keyH,SECONDARY,INK,14,() -> { edited(); symbolPage=symbolPage==1 ? 2 : 1; drawKeys(); });
             addChars(r,rows[2],1);
-            letters.holdDelete(button(r,"⌫","Удалить",1.4f,43,SECONDARY,INK,18,this::backspace));
+            letters.holdDelete(button(r,"⌫","Удалить",1.4f,keyH,SECONDARY,INK,18,this::backspace));
         } else {
+            if(numberRow) {
+                LinearLayout nr=row(); letters.addView(nr);
+                for(char d : "1234567890".toCharArray()) {
+                    String digit = String.valueOf(d);
+                    button(nr, digit, null, 1, 40, WHITE, INK, 20, () -> insert(digit));
+                }
+            }
             charRow(russian ? "йцукенгшщзхъ" : "qwertyuiop");
             charRow(russian ? "фывапролджэ" : "asdfghjkl");
             LinearLayout r = row(); letters.addView(r);
@@ -218,42 +289,79 @@ public final class GigaKeyboard extends InputMethodService {
             letters.holdDelete(button(r, "⌫", "Удалить", 1.3f, 43, SECONDARY, INK, 18, this::backspace));
         }
         LinearLayout bottom = row(); letters.addView(bottom);
-        TextView switchPage=button(bottom, symbols ? "АБВ" : "123", "Буквы или цифры и символы", 1.2f, 43, SECONDARY, INK, 15,
+        TextView switchPage=button(bottom, symbols ? "АБВ" : "123", "Буквы или цифры и символы", 1.2f, keyH, SECONDARY, INK, 15,
             () -> { edited(); symbols = !symbols; symbolPage = 1; drawKeys(); });
         if(!symbols) letters.holdSymbols(switchPage);
-        TextView language = button(bottom, russian ? "RU" : "EN", "Переключить русский и английский", 1, 43, SECONDARY, INK, 15,
+        TextView language = button(bottom, russian ? "RU" : "EN", "Переключить русский и английский", 1, keyH, SECONDARY, INK, 15,
             () -> { edited(); russian = !russian; symbols = false; symbolPage = 1;
                 if(canOffer(getCurrentInputEditorInfo())) warmLexicon(russian);
                 updateCaps(); drawKeys(); });
         language.setOnLongClickListener(v -> {
             getSystemService(InputMethodManager.class).showInputMethodPicker(); return true;
         });
-        TextView comma=button(bottom, ",", null, .8f, 43, WHITE, INK, 19, () -> insert(","));
+        TextView comma=button(bottom, ",", null, .8f, keyH, WHITE, INK, 19, () -> insert(","));
         if(quickSymbols) letters.quickSymbol(comma,",");
-        button(bottom, "", "Пробел", 3.3f, 43, WHITE, INK, 14, this::space);
-        mic = key(new MicKey(this), bottom, "", "Начать диктовку", 1.08f, 43, WHITE, INK, 14, this::toggleMic);
-        mic.setOnLongClickListener(v -> {
-            if (active == null) return false;
-            discard(); return true;
+        letters.holdSpace(button(bottom, "", "Пробел", 3.3f, keyH, WHITE, INK, 14, this::space));
+        mic = key(new MicKey(this), bottom, "", "Начать диктовку", 1.08f, keyH, WHITE, INK, 14, this::toggleMic);
+        mic.setOnTouchListener((v, event) -> {
+            int a = event.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN) {
+                v.setPressed(true);
+                MicGesture.State state = decoding ? MicGesture.State.DECODING :
+                    active != null ? MicGesture.State.RECORDING : MicGesture.State.IDLE;
+                micAct(micGesture.down(event.getEventTime(), state));
+            } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                v.setPressed(false);
+                micAct(micGesture.up(event.getEventTime()));
+            }
+            return true;
         });
-        TextView period=button(bottom, ".", null, .8f, 43, WHITE, INK, 19, () -> insert("."));
+        TextView period=button(bottom, ".", null, .8f, keyH, WHITE, INK, 19, () -> insert("."));
         if(quickSymbols) letters.quickSymbol(period,".");
-        button(bottom, "↵", "Ввод", 1.15f, 43, SECONDARY, INK, 19, this::enter);
+        button(bottom, "↵", "Ввод", 1.15f, keyH, SECONDARY, INK, 19, this::enter);
         renderStatus();
     }
 
     private void charRow(String chars) {
         LinearLayout r = row(); letters.addView(r); addChars(r, chars, 1);
     }
+
     private void addChars(LinearLayout r, String chars, float weight) {
         for (int i=0; i<chars.length(); i++) {
             String lower = String.valueOf(chars.charAt(i));
             String key = shift && !symbols ? lower.toUpperCase(Locale.ROOT) : lower;
-            boolean hasYo = !symbols && russian && lower.equals("е");
-            TextView v = button(r, key, hasYo ? key + ", удерживать для " + (shift ? "Ё" : "ё") : null,
-                weight, 43, WHITE, INK, 20, () -> insert(key));
-            if (!symbols) letters.addLetter(lower.charAt(0), v);
-            else {
+            if (!symbols) {
+                String[] opts = LetterSymbols.options(lower.charAt(0), russian, numberRow, letterSymbols);
+                String desc = null;
+                if (opts.length > 0) {
+                    StringBuilder d = new StringBuilder(key).append(", удерживать для ");
+                    for (int j = 0; j < opts.length; j++) {
+                        if (j > 0) d.append(", ");
+                        String o = opts[j];
+                        d.append(o.length() == 1 && Character.isLetter(o.charAt(0)) && shift
+                            ? o.toUpperCase(Locale.ROOT) : o);
+                    }
+                    desc = d.toString();
+                }
+                FrameLayout wrap = new FrameLayout(this);
+                TextView letter = new TextView(this);
+                letter.setText(key); letter.setTextColor(INK); letter.setTextSize(20);
+                letter.setGravity(Gravity.CENTER); letter.setSingleLine();
+                letter.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                wrap.addView(letter, new FrameLayout.LayoutParams(-1, -1));
+                String hint = LetterSymbols.hint(lower.charAt(0), russian, numberRow, letterSymbols);
+                if (hint != null) {
+                    TextView h = new TextView(this);
+                    h.setText(hint); h.setTextColor(0xFF7A849E); h.setTextSize(9);
+                    h.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                    FrameLayout.LayoutParams hp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.RIGHT);
+                    hp.topMargin = dp(2); hp.rightMargin = dp(3);
+                    wrap.addView(h, hp);
+                }
+                FrameLayout v = key(wrap, r, key, desc, weight, 43, WHITE, INK, 20, () -> insert(key));
+                letters.addLetter(lower.charAt(0), v);
+            } else {
+                TextView v = button(r, key, null, weight, keyH, WHITE, INK, 20, () -> insert(key));
                 if(quickSymbols) letters.quickSymbol(v,key);
                 String alternatives = SymbolPages.alternatives(lower.charAt(0));
                 if (!alternatives.isEmpty()) v.setOnLongClickListener(anchor -> {
@@ -262,10 +370,6 @@ public final class GigaKeyboard extends InputMethodService {
                     menu.setOnMenuItemClickListener(item -> { insert(item.getTitle().toString()); return true; });
                     menu.show(); return true;
                 });
-            }
-            if (hasYo) {
-                String yo = shift ? "Ё" : "ё";
-                v.setOnLongClickListener(ignored -> { letters.cancelTrace(); insert(yo); return true; });
             }
         }
     }
@@ -292,7 +396,6 @@ public final class GigaKeyboard extends InputMethodService {
         return selection == null || selection.length() == 0;
     }
     private void insert(String key) {
-        if (active != null) discard();
         InputConnection c = getCurrentInputConnection();
         boolean trim = c != null && autoSpaceTarget == c && key.length() == 1
             && ",.!?:;".contains(key) && unselected(c)
@@ -326,7 +429,6 @@ public final class GigaKeyboard extends InputMethodService {
     private static CharSequence nonNull(CharSequence c) { return c == null ? "" : c; }
 
     private void space() {
-        if (active != null) discard();
         InputConnection c = getCurrentInputConnection();
         EditorInfo e = getCurrentInputEditorInfo();
         if (c == null) return;
@@ -434,7 +536,6 @@ public final class GigaKeyboard extends InputMethodService {
         Toast.makeText(this,text,Toast.LENGTH_SHORT).show();
     }
     private void commitSwipe(List<SwipeDecoder.Point> trace, Map<Character, SwipeDecoder.Point> centers) {
-        if (active != null) discard();
         final InputConnection target = getCurrentInputConnection();
         final EditorInfo editor = getCurrentInputEditorInfo();
         if (destroyed || symbols || !swipeEnabled) return;
@@ -518,7 +619,7 @@ public final class GigaKeyboard extends InputMethodService {
         }
     }
     private void clearChoices() {
-        currentChoices=null; offer=null;
+        currentChoices=null; offer=null; undo=null;
         if(candidateBar!=null && candidateBar.getChildCount()!=0) candidateBar.removeAllViews();
     }
     private boolean ownDemo(EditorInfo e) {
@@ -589,11 +690,17 @@ public final class GigaKeyboard extends InputMethodService {
         lp.setMargins(dp(2),dp(2),dp(2),dp(2));
         candidateBar.addView(new View(this),lp);
     }
-    private void chip(String title,String desc,boolean main,Runnable action) {
+    private void fitChip(TextView chip) {
+        LinearLayout.LayoutParams lp=(LinearLayout.LayoutParams)chip.getLayoutParams();
+        lp.width=LinearLayout.LayoutParams.WRAP_CONTENT; lp.weight=0;
+        chip.setEllipsize(null);
+    }
+    private TextView chip(String title,String desc,boolean main,Runnable action) {
         TextView option=button(candidateBar,title,desc,1,CHIP_HEIGHT, main?SECONDARY:WHITE,INK,14,action);
         option.setEllipsize(TextUtils.TruncateAt.END);
         option.setPadding(dp(5),0,dp(5),0);
         if(main) option.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
+        return option;
     }
     private void showChoices(SwipeChoices choices) {
         clearChoices();
@@ -637,7 +744,6 @@ public final class GigaKeyboard extends InputMethodService {
             && heldConnection==getCurrentInputConnection() && heldEditor==getCurrentInputEditorInfo();
     }
     private void openQuickSymbols() {
-        if(active!=null) discard();
         ++editGeneration; pendingSwipe=0; clearSpace(); clearChoices(); shiftLatch.breakTapSequence();
         quickSymbols=true;
         symbols=true; symbolPage=1;
@@ -653,7 +759,6 @@ public final class GigaKeyboard extends InputMethodService {
 
     private void backspace() { deleteOne(); }
     private boolean deleteOne() {
-        if (active != null) discard();
         edited();
         InputConnection c = getCurrentInputConnection();
         if (c == null) return false;
@@ -682,8 +787,26 @@ public final class GigaKeyboard extends InputMethodService {
         if(deleted) offerWord(false);
         return deleted;
     }
+    private long repeatDeleteImpl(int index) {
+        InputConnection c = getCurrentInputConnection();
+        EditorInfo e = getCurrentInputEditorInfo();
+        if (!deleteWords || index < 10 || c == null || !canDictate(e) || !unselected(c)) {
+            return deleteOne() ? HeldKeys.DELETE_INTERVAL : 0;
+        }
+        CharSequence before = c.getTextBeforeCursor(256, 0);
+        int units = before == null ? 0 : DeleteRule.wordUnits(before);
+        boolean deleted = false;
+        if (units > 0) {
+            edited();
+            c.beginBatchEdit();
+            try { deleted = c.deleteSurroundingText(units, 0); } finally { c.endBatchEdit(); }
+        }
+        if (!deleted) return deleteOne() ? HeldKeys.DELETE_INTERVAL : 0;
+        refreshCaps();
+        offerWord(false);
+        return Math.max(120, Math.round(300 * Math.pow(0.85, index - 10)));
+    }
     private void enter() {
-        if (active != null) discard();
         edited();
         if (!sendDefaultEditorAction(true)) sendKeyChar('\n');
         updateCaps(); drawKeys();
@@ -713,22 +836,92 @@ public final class GigaKeyboard extends InputMethodService {
         if (mic == null || indicator == null) return;
         boolean allowed = canDictate(getCurrentInputEditorInfo());
         int state = decoding ? VoiceIndicator.DECODING : active != null ? VoiceIndicator.RECORDING : 0;
-        mic.setEnabled(allowed); // Long-hold can cancel recognition too.
+        mic.setEnabled(allowed);
         mic.setAlpha(1f);
         mic.setState(state);
         mic.setContentDescription(!allowed ? "Диктовка недоступна в этом поле" :
-            decoding ? "Распознавание, удерживать для отмены" :
-            active != null ? "Вставить диктовку, удерживать для отмены" : "Начать диктовку");
+            decoding ? "Распознавание…" :
+            active != null ? "Закончить и вставить" : "Начать диктовку. Удерживайте, чтобы говорить, пока держите");
         indicator.show(state);
         candidateBar.setVisibility(state==0?View.VISIBLE:View.INVISIBLE);
+        if (abortDictation != null) abortDictation.setVisibility(state==0?View.GONE:View.VISIBLE);
+        Window window = getWindow() == null ? null : getWindow().getWindow();
+        if (window != null) {
+            if (state != 0) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+        if (state == 0) maybeShowPending();
         if (letters != null) letters.setSwipeEnabled(swipeEnabled && canTypeSmart(getCurrentInputEditorInfo()) && !symbols);
+    }
+
+    private void schedulePendingExpiry(String snapshot) {
+        ui.postDelayed(() -> {
+            if (pendingDictation == snapshot) { pendingDictation = null; clearChoices(); }
+        }, PENDING_TTL);
+    }
+    private void maybeShowPending() {
+        if (candidateBar == null || pendingDictation == null || active != null || decoding || heldConnection != null) return;
+        if (SystemClock.uptimeMillis() - pendingSince > PENDING_TTL) { pendingDictation = null; return; }
+        if (candidateBar.getChildCount() != 0 || !isInputViewShown()
+            || !canDictate(getCurrentInputEditorInfo())) return;
+        placeholder();
+        fitChip(chip("Вставить диктовку", "Вставить распознанный текст", true, this::insertPending));
+        TextView dismiss=chip("✕", "Скрыть диктовку", false, () -> { pendingDictation = null; clearChoices(); });
+        LinearLayout.LayoutParams dismissLp=(LinearLayout.LayoutParams)dismiss.getLayoutParams();
+        dismissLp.width=dp(CHIP_HEIGHT); dismissLp.weight=0;
+        dismiss.setPadding(0,0,0,0);
+        placeholder();
+    }
+    private void insertPending() {
+        String text = pendingDictation;
+        if (text == null) return;
+        InputConnection c = getCurrentInputConnection();
+        EditorInfo e = getCurrentInputEditorInfo();
+        if (SystemClock.uptimeMillis() - pendingSince > PENDING_TTL) { pendingDictation = null; clearChoices(); return; }
+        if (c == null || !canDictate(e)) { clearChoices(); return; }
+        pendingDictation = null;
+        if (!commitDictation(c, text)) {
+            Toast.makeText(this, "Приложение не приняло текст.", Toast.LENGTH_SHORT).show();
+            clearChoices();
+        }
+    }
+    private boolean commitDictation(InputConnection c, String transcript) {
+        CharSequence selected = c.getSelectedText(0);
+        CharSequence before = c.getTextBeforeCursor(1, 0);
+        String prefix = (selected == null || selected.length() == 0) && before != null && before.length() > 0
+            && Character.isLetterOrDigit(before.charAt(before.length()-1))
+            && Character.isLetterOrDigit(transcript.charAt(0)) ? " " : "";
+        String inserted = prefix + transcript;
+        int end = cursor < 0 ? -1 : cursor + inserted.length();
+        if (!c.commitText(inserted, 1)) return false;
+        showUndo(c, getCurrentInputEditorInfo(), inserted, end);
+        return true;
+    }
+    private void showUndo(InputConnection c, EditorInfo e, String inserted, int end) {
+        clearChoices();
+        undo = new DictationUndo(c, e, inserted, end);
+        if (candidateBar == null) return;
+        placeholder();
+        fitChip(chip("Отменить диктовку", "Удалить вставленный текст диктовки", true, this::undoDictation));
+        placeholder();
+    }
+    private void undoDictation() {
+        DictationUndo u = undo;
+        if (u == null) return;
+        InputConnection c = getCurrentInputConnection();
+        if (c != u.connection || getCurrentInputEditorInfo() != u.editor || !unselected(c)) return;
+        if (u.expectedEnd >= 0 && cursor != u.expectedEnd) return;
+        if (!u.inserted.contentEquals(nonNull(c.getTextBeforeCursor(u.inserted.length(), 0)))) return;
+        c.beginBatchEdit();
+        try { c.deleteSurroundingText(u.inserted.length(), 0); } finally { c.endBatchEdit(); }
+        clearChoices();
     }
 
     @Override public void onStartInput(EditorInfo info, boolean restarting) {
         cancelHeldKeys();
         super.onStartInput(info, restarting);
         cursor = info.initialSelStart == info.initialSelEnd ? info.initialSelStart : -1;
-        edited(); discard();
+        edited(); detach();
     }
     @Override public void onStartInputView(EditorInfo info, boolean restarting) {
         cancelHeldKeys();
@@ -748,35 +941,36 @@ public final class GigaKeyboard extends InputMethodService {
         SwipeChoices candidates=currentChoices;
         if(candidates!=null && candidates.end>=0 && cursor!=candidates.end && cursor!=candidates.start)
             clearChoices();
+        if(undo!=null && undo.expectedEnd>=0 && cursor!=undo.expectedEnd) clearChoices();
         if (lastSpaceTarget != null && expectedSpaceCursor >= 0 && cursor != expectedSpaceCursor) clearSpace();
         if (autoSpaceTarget != null && expectedAutoSpaceCursor >= 0 && cursor != expectedAutoSpaceCursor) clearAutoSpace();
         if (oldStart >= 0 && oldEnd >= 0 && (oldStart != newStart || oldEnd != newEnd)) {
             if (pendingSwipe != 0) { ++editGeneration; pendingSwipe = 0; }
-            if (active != null) discard();
         }
+        maybeShowPending();
     }
-    @Override public void onFinishInputView(boolean finishingInput) { cancelHeldKeys(); edited(); discard(); super.onFinishInputView(finishingInput); }
-    @Override public void onFinishInput() { cancelHeldKeys(); edited(); discard(); super.onFinishInput(); }
-    @Override public void onWindowHidden() { cancelHeldKeys(); edited(); discard(); super.onWindowHidden(); }
+    @Override public void onFinishInputView(boolean finishingInput) { cancelHeldKeys(); edited(); detach(); super.onFinishInputView(finishingInput); }
+    @Override public void onFinishInput() { cancelHeldKeys(); edited(); detach(); super.onFinishInput(); }
+    @Override public void onWindowHidden() { cancelHeldKeys(); edited(); detach(); super.onWindowHidden(); }
     @Override public void onDestroy() {
         destroyed = true;
         cancelHeldKeys();
         SwipePrefs.prefs(this).unregisterOnSharedPreferenceChangeListener(swipePrefListener);
         PersonalDictionary.removeListener(dictionaryListener);
-        edited(); discard(); swipeWorker.shutdownNow();
+        edited(); discard(); pendingDictation = null; swipeWorker.shutdownNow();
         if (idleRelease != null) idleRelease.cancel(false);
         worker.execute(this::releaseEngine);
         worker.shutdown(); super.onDestroy();
     }
 
-    private void toggleMic() {
+    private void toggleMic() { if (active != null) stopDictation(); else startDictation(); }
+    private void micAct(MicGesture.Act act) {
+        if (act == MicGesture.Act.START) startDictation();
+        else if (act == MicGesture.Act.STOP) stopDictation();
+    }
+    private void startDictation() {
         edited();
-        if (active != null) {
-            if (!decoding) {
-                active.stop = true; decoding = true; message = "Распознавание на устройстве…"; renderStatus();
-            }
-            return;
-        }
+        if (active != null) return;
         EditorInfo e = getCurrentInputEditorInfo();
         InputConnection c = getCurrentInputConnection();
         if(c==null || !canDictate(e)) return;
@@ -785,10 +979,22 @@ public final class GigaKeyboard extends InputMethodService {
             startActivity(new Intent(this, SetupActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             return;
         }
+        pendingDictation = null;
         Session session = new Session(c,e);
         active = session; message = "Слушаю… до " + ModelSpec.MAX_SECONDS + " секунд"; renderStatus();
         if (idleRelease != null) idleRelease.cancel(false);
         worker.execute(() -> capture(session));
+    }
+    private void stopDictation() {
+        edited();
+        if (active != null && !decoding) {
+            active.stop = true; decoding = true; message = "Распознавание на устройстве…"; renderStatus();
+        }
+    }
+    private void detach() {
+        if (active != null && !decoding) {
+            active.stop = true; decoding = true; message = "Распознавание на устройстве…"; renderStatus();
+        }
     }
 
     private void discard() {
@@ -803,6 +1009,7 @@ public final class GigaKeyboard extends InputMethodService {
         float[] pcm = new float[ModelSpec.RATE * ModelSpec.MAX_SECONDS];
         short[] chunk = new short[480];
         int n = 0, peak = 0;
+        boolean muted = getSystemService(AudioManager.class).isMicrophoneMute(), silenced = false, checkedSilence = false;
         AudioRecord recorder = null;
         try {
             int min = AudioRecord.getMinBufferSize(ModelSpec.RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
@@ -814,7 +1021,7 @@ public final class GigaKeyboard extends InputMethodService {
             recorder.startRecording();
             if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING)
                 throw new IllegalStateException("Не удалось начать запись с микрофона.");
-            long nextLevel = 0;
+            long nextLevel = 0, silenceCheck = SystemClock.uptimeMillis() + 300;
             while (!s.stop && n < pcm.length) {
                 int got = recorder.read(chunk, 0, Math.min(chunk.length, pcm.length - n));
                 if (got < 0) throw new IllegalStateException("Ошибка записи с микрофона.");
@@ -825,6 +1032,13 @@ public final class GigaKeyboard extends InputMethodService {
                     pcm[n++] = v; square += v*v;
                 }
                 long now = SystemClock.uptimeMillis();
+                if (!checkedSilence && now >= silenceCheck) {
+                    checkedSilence = true;
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        AudioRecordingConfiguration config = recorder.getActiveRecordingConfiguration();
+                        silenced = config != null && config.isClientSilenced();
+                    }
+                }
                 if (got > 0 && now >= nextLevel) {
                     nextLevel = now + 55;
                     float volume = Math.min(1, (float)Math.sqrt(square/got)*11);
@@ -843,7 +1057,10 @@ public final class GigaKeyboard extends InputMethodService {
         }
         if (s.cancelled) { Arrays.fill(pcm, 0); return; }
         if (n < ModelSpec.RATE / 5) { Arrays.fill(pcm, 0); finish(s, null, "Запись слишком короткая."); return; }
-        if (peak < 160) { Arrays.fill(pcm, 0); finish(s, null, "Не слышно речи. Проверьте микрофон."); return; }
+        if (muted) { Arrays.fill(pcm, 0); finish(s, null, "Микрофон выключен в системе. Включите его и повторите."); return; }
+        if (silenced) { Arrays.fill(pcm, 0); finish(s, null, "Микрофон занят другим приложением."); return; }
+        if (peak == 0) { Arrays.fill(pcm, 0); finish(s, null, "Микрофон не передаёт звук. Проверьте доступ к микрофону в быстрых настройках Android."); return; }
+        if (peak < 160) { Arrays.fill(pcm, 0); finish(s, null, "Не слышно речи. Говорите ближе к микрофону."); return; }
         ui.post(() -> {
             if (active == s) { decoding = true; message = "Распознавание на устройстве…"; renderStatus(); }
         });
@@ -853,7 +1070,7 @@ public final class GigaKeyboard extends InputMethodService {
             if (engine == null) engine = new GigaEngine(ModelStore.dir(this));
             if (s.cancelled) { finish(s, null, ""); return; }
             String result = engine.decode(samples);
-            finish(s, result, result.isEmpty() ? "Речь не распознана." : "");
+            finish(s, result, result.isEmpty() ? "Речь не распознана. Попробуйте ещё раз." : "");
         } catch (RuntimeException | LinkageError e) {
             releaseEngine();
             finish(s, null, "Не удалось запустить GigaAM v4 на этом устройстве.");
@@ -870,14 +1087,15 @@ public final class GigaKeyboard extends InputMethodService {
             active = null; decoding = false; message = note;
             InputConnection current = getCurrentInputConnection();
             EditorInfo currentInfo = getCurrentInputEditorInfo();
-            if (transcript != null && !transcript.isEmpty() && current != null && current == session.target
-                && currentInfo == session.editor && isInputViewShown() && canDictate(currentInfo)) {
-                CharSequence selected = current.getSelectedText(0);
-                CharSequence before = current.getTextBeforeCursor(1, 0);
-                String prefix = (selected == null || selected.length() == 0) && before != null && before.length() > 0
-                    && Character.isLetterOrDigit(before.charAt(before.length()-1))
-                    && Character.isLetterOrDigit(transcript.charAt(0)) ? " " : "";
-                if (!current.commitText(prefix + transcript, 1)) message = "Приложение не приняло текст.";
+            boolean spoken = transcript != null && !transcript.isEmpty();
+            if (spoken && current != null && current == session.target
+                && currentInfo == session.editor && canDictate(currentInfo)) {
+                if (!commitDictation(current, transcript)) message = "Приложение не приняло текст.";
+            } else if (spoken) {
+                pendingDictation = transcript;
+                pendingSince = SystemClock.uptimeMillis();
+                schedulePendingExpiry(transcript);
+                clearChoices();
             }
             if (!message.isEmpty()) Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
             updateCaps(); drawKeys(); renderStatus();
