@@ -284,6 +284,10 @@ public final class ImeFlowTest extends Instrumentation {
         expectBlockedClipboard("intent-only",ClipData.newIntent("Non-text fixture",
             new Intent("com.dot.gigafixture.CLIPBOARD_FIXTURE")));
         expectBlockedClipboard("sensitive text",sensitive);
+        ClipData sensitiveHtml=ClipData.newHtmlText("IME fixture","Sensitive formatted text",
+            "<b>Sensitive formatted text</b>");
+        sensitiveHtml.getDescription().setExtras(flags);
+        expectBlockedClipboard("sensitive formatted text",sensitiveHtml);
 
         setClipboard(clipboardText("Previous fixture text"));
         findNode(PASTE);
@@ -296,6 +300,24 @@ public final class ImeFlowTest extends Instrumentation {
         expectQuiet("clipboard updated with keyboard shown","left old right");
         tap(PASTE); expect("left latest fixture text right");
         if(!readText(second).isEmpty()) throw new AssertionError("Paste modified the previous editor");
+
+        ClipboardManager clipboard=app.getSystemService(ClipboardManager.class);
+        ClipData formatted=ClipData.newHtmlText("IME fixture"," and formatted text"," <b>and formatted text</b>");
+        setClipboard(formatted);
+        long copiedAt=clipboard.getPrimaryClipDescription().getTimestamp();
+        expectQuiet("formatted clipboard updated with keyboard shown","left latest fixture text right");
+        tap(PASTE); expect("left latest fixture text and formatted text right");
+        expectQuiet("paste hidden after insertion","left latest fixture text and formatted text right",PASTE);
+        ClipData remaining=clipboard.getPrimaryClip();
+        if(remaining==null || remaining.getDescription().getTimestamp()!=copiedAt ||
+                !" and formatted text".equals(String.valueOf(remaining.getItemAt(0).getText())))
+            throw new AssertionError("Paste changed the clipboard");
+
+        focus(second);
+        expectQuiet("same clip after switching editors","",PASTE);
+        setClipboard(formatted);
+        tap(PASTE); expect(" and formatted text");
+        expectQuiet("same text copied and pasted again"," and formatted text",PASTE);
 
         for(EditText editor:new EditText[]{app.privateText,app.password}) {
             String kind=editor==app.privateText ? "incognito" : "password";

@@ -747,7 +747,7 @@ public final class GigaKeyboard extends InputMethodService {
     }
     private void renderFallbacks(InputConnection target,EditorInfo editor) {
         listenClipboard(true);
-        if(clipboardPresent==null) clipboardPresent=clipboard.text()!=null;
+        if(clipboardPresent==null) clipboardPresent=clipboard.hasText();
         boolean paste=clipboardPresent;
         Prediction prediction=predictionAt(target);
         String[] words=prediction==null ? null : prediction.words;
@@ -821,12 +821,16 @@ public final class GigaKeyboard extends InputMethodService {
     }
     private void pasteClipboard(InputConnection target,EditorInfo editor) {
         if(!pasteShown || !fallbackStillCurrent(target,editor)) return;
-        CharSequence text=clipboard.text();
-        clipboardPresent=text!=null;
-        if(text==null) { requestStripRefresh(); return; }
-        edited();
-        target.commitText(text,1);
-        refreshCaps();
+        if(clipboard.paste(text -> {
+            edited();
+            return target.commitText(text,1);
+        })) {
+            clipboardPresent=false;
+            refreshCaps();
+        } else {
+            clipboardPresent=null;
+            requestStripRefresh();
+        }
     }
     private boolean ownDemo(EditorInfo e) {
         return e!=null && getPackageName().equals(e.packageName) && e.fieldId==R.id.voice_demo
