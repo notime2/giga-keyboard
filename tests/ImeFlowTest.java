@@ -26,12 +26,14 @@ public final class ImeFlowTest extends Instrumentation {
     private UiAutomation ui;
     private FixtureActivity app;
     private boolean holds, choices, comma, suggestions;
+    private boolean nextWordsOff;
     private EditText field;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args); holds=args!=null && "holds".equals(args.getString("suite"));
         choices=args!=null && "choices".equals(args.getString("suite"));
         comma=args!=null && "comma".equals(args.getString("suite"));
-        suggestions=args!=null && "suggestions".equals(args.getString("suite")); start();
+        suggestions=args!=null && "suggestions".equals(args.getString("suite"));
+        nextWordsOff=args!=null && "off".equals(args.getString("nextWords")); start();
     }
 
     @Override public void onStart() {
@@ -66,7 +68,9 @@ public final class ImeFlowTest extends Instrumentation {
             }
             if(suggestions) {
                 testSuggestions();
-                out.putString("stream","\nPASS: RU/EN next words, Russian fallback, English texting continuation and capital I, live clipboard filtering and explicit selection paste, private editors and stale cursor/editor isolation.\n");
+                out.putString("stream",nextWordsOff
+                    ? "\nPASS: next words disabled; swipe and clipboard still work.\n"
+                    : "\nPASS: RU/EN next words, Russian fallback, English texting continuation and capital I, live clipboard filtering and explicit selection paste, private editors and stale cursor/editor isolation.\n");
                 finish(-1,out); return;
             }
             focus(app.privateText);
@@ -242,7 +246,15 @@ public final class ImeFlowTest extends Instrumentation {
                 ((LinearLayout)app.normal.getParent()).addView(editor);
                 second[0]=editor;
             });
-            testNextWords(second[0]);
+            if(nextWordsOff) {
+                focus(app.normal);
+                if(findNode("RU","EN").getText().toString().equals("RU")) tap("RU");
+                spaceAfter("we");
+                glide("go"); expect("we go ");
+                spaceAfter("hello");
+                expectQuiet("next-word suggestions disabled","hello ",NEXT_WORD,"world");
+                focus(second[0]);
+            } else testNextWords(second[0]);
             testClipboard(second[0]);
         } finally {
             setClipboard(clipboardText(""));
