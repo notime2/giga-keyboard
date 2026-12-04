@@ -9,6 +9,9 @@ final class SwipePrefs {
     private static final String DELETE_WORDS = "delete_words";
     private static final String NUMBER_ROW = "number_row";
     private static final String LETTER_SYMBOLS = "letter_symbols";
+    private static final String LEGACY_KEYBOARD_HEIGHT = "keyboard_height";
+    private static final String KEYBOARD_HEIGHT_DP = "keyboard_height_dp";
+    static final int MIN_KEY_HEIGHT_DP = 35, NORMAL_KEY_HEIGHT_DP = 43, MAX_KEY_HEIGHT_DP = 51;
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences(STORE,0); }
     static boolean enabled(Context c) { return prefs(c).getBoolean(SWIPE,true); }
     static void enabled(Context c, boolean value) { prefs(c).edit().putBoolean(SWIPE,value).apply(); }
@@ -18,4 +21,15 @@ final class SwipePrefs {
     static void numberRow(Context c, boolean value) { prefs(c).edit().putBoolean(NUMBER_ROW,value).apply(); }
     static boolean letterSymbols(Context c) { return prefs(c).getBoolean(LETTER_SYMBOLS,true); }
     static void letterSymbols(Context c, boolean value) { prefs(c).edit().putBoolean(LETTER_SYMBOLS,value).apply(); }
+    static int keyboardHeightDp(Context c) {
+        SharedPreferences options = prefs(c);
+        int height = options.getInt(KEYBOARD_HEIGHT_DP, 0);
+        if (height != 0) return height;
+        // Existing installs stored a preset index: 0 (low), 1 (normal), 2 (high).
+        int preset = options.getInt(LEGACY_KEYBOARD_HEIGHT, 1);
+        return NORMAL_KEY_HEIGHT_DP + (preset - 1) * (NORMAL_KEY_HEIGHT_DP - MIN_KEY_HEIGHT_DP);
+    }
+    static void keyboardHeightDp(Context c, int height) {
+        if (height != keyboardHeightDp(c)) prefs(c).edit().putInt(KEYBOARD_HEIGHT_DP, height).apply();
+    }
 }

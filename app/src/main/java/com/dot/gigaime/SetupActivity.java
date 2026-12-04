@@ -31,6 +31,7 @@ import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 import java.io.IOException;
@@ -377,6 +378,29 @@ public final class SetupActivity extends Activity {
         letterSyms.setOnCheckedChangeListener((v, checked) -> SwipePrefs.letterSymbols(this, checked));
         card.addView(letterSyms, lp(-1, -2, 6));
         text(card, "Подсказка в углу клавиши. Удержите букву и отпустите или проведите к нужному знаку.", 14, false, MUTED, 4);
+        SeekBar height = new SeekBar(this);
+        height.setId(View.generateViewId());
+        height.setMin(SwipePrefs.MIN_KEY_HEIGHT_DP);
+        height.setMax(SwipePrefs.MAX_KEY_HEIGHT_DP);
+        height.setProgress(SwipePrefs.keyboardHeightDp(this));
+        height.setMinimumHeight(dp(48));
+        ColorStateList heightTint = ColorStateList.valueOf(ACCENT);
+        height.setThumbTintList(heightTint);
+        height.setProgressTintList(heightTint);
+        text(card, "Высота клавиатуры", 16, true, INK, 12).setLabelFor(height.getId());
+        card.addView(height, lp(-1, -2, 0));
+        height.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            private boolean dragging;
+            @Override public void onStartTrackingTouch(SeekBar bar) { dragging = true; }
+            @Override public void onStopTrackingTouch(SeekBar bar) {
+                dragging = false;
+                SwipePrefs.keyboardHeightDp(SetupActivity.this, bar.getProgress());
+            }
+            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                // Rebuild the keyboard once per drag; keyboard and accessibility steps apply right away.
+                if (fromUser && !dragging) SwipePrefs.keyboardHeightDp(SetupActivity.this, progress);
+            }
+        });
         text(card, "Выберите ГигаКлавиатуру, коснитесь поля ниже и проведите по буквам «п-р-и-в-е-т» одним движением. Когда отпустите палец, появится слово.", 14, false, MUTED, 8);
 
         EditText scratch = new EditText(this);
