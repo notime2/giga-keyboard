@@ -89,6 +89,7 @@ public final class GigaKeyboard extends InputMethodService {
     private Boolean clipboardPresent;
     private final Runnable stripRefresh = this::refreshStrip;
     private NextWordLexicon nextWords;
+    private boolean nextWordsEnabled;
     private Prediction shownPrediction;
     private int shownCase;
     private static final class Prediction {
@@ -151,6 +152,12 @@ public final class GigaKeyboard extends InputMethodService {
 
     private final SharedPreferences.OnSharedPreferenceChangeListener swipePrefListener = (prefs, key) -> {
         if (destroyed) return;
+        if (SwipePrefs.NEXT_WORD_SUGGESTIONS.equals(key)) {
+            nextWordsEnabled=SwipePrefs.nextWordSuggestions(this);
+            if(nextWordsEnabled && canOffer(getCurrentInputEditorInfo())) warmNextWords();
+            requestStripRefresh();
+            return;
+        }
         swipeEnabled=SwipePrefs.enabled(this);
         deleteWords=SwipePrefs.deleteWords(this);
         numberRow=SwipePrefs.numberRow(this);
@@ -174,6 +181,7 @@ public final class GigaKeyboard extends InputMethodService {
         super.onCreate();
         configureNavigationBar();
         SwipeStatus.debug=(getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0;
+        nextWordsEnabled=SwipePrefs.nextWordSuggestions(this);
         SwipePrefs.prefs(this).registerOnSharedPreferenceChangeListener(swipePrefListener);
         PersonalDictionary.warm(this);
         PersonalDictionary.addListener(dictionaryListener);
@@ -558,7 +566,7 @@ public final class GigaKeyboard extends InputMethodService {
         });
     }
     private void warmNextWords() {
-        if(nextWordsRequested) return;
+        if(!nextWordsEnabled || nextWordsRequested) return;
         nextWordsRequested=true;
         swipeWorker.execute(() -> {
             try(var source=new InputStreamReader(getAssets().open("dictionaries/next-words.tsv"),StandardCharsets.UTF_8)) {
@@ -774,7 +782,7 @@ public final class GigaKeyboard extends InputMethodService {
         if(single) placeholder();
     }
     private Prediction predictionAt(InputConnection target) {
-        if(symbols || nextWords==null) return null;
+        if(!nextWordsEnabled || symbols || nextWords==null) return null;
         if(Build.VERSION.SDK_INT>=31) {
             SurroundingText surrounding=target.getSurroundingText(NextWordLexicon.CONTEXT,1,0);
             if(surrounding==null || surrounding.getSelectionStart()!=surrounding.getSelectionEnd()) return null;

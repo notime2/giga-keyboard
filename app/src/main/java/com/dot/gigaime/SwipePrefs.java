@@ -6,6 +6,7 @@ import android.content.SharedPreferences;
 final class SwipePrefs {
     private static final String STORE = "keyboard_options";
     private static final String SWIPE = "glide_typing";
+    static final String NEXT_WORD_SUGGESTIONS = "next_word_suggestions";
     private static final String DELETE_WORDS = "delete_words";
     private static final String NUMBER_ROW = "number_row";
     private static final String LETTER_SYMBOLS = "letter_symbols";
@@ -15,6 +16,8 @@ final class SwipePrefs {
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences(STORE,0); }
     static boolean enabled(Context c) { return prefs(c).getBoolean(SWIPE,true); }
     static void enabled(Context c, boolean value) { prefs(c).edit().putBoolean(SWIPE,value).apply(); }
+    static boolean nextWordSuggestions(Context c) { return prefs(c).getBoolean(NEXT_WORD_SUGGESTIONS,true); }
+    static void nextWordSuggestions(Context c, boolean value) { prefs(c).edit().putBoolean(NEXT_WORD_SUGGESTIONS,value).apply(); }
     static boolean deleteWords(Context c) { return prefs(c).getBoolean(DELETE_WORDS,false); }
     static void deleteWords(Context c, boolean value) { prefs(c).edit().putBoolean(DELETE_WORDS,value).apply(); }
     static boolean numberRow(Context c) { return prefs(c).getBoolean(NUMBER_ROW,false); }
