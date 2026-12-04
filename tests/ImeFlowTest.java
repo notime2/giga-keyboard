@@ -3,26 +3,35 @@ package com.dot.gigafixture;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Instrumentation;
 import android.app.UiAutomation;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.PersistableBundle;
 import android.os.SystemClock;
 import android.graphics.Rect;
 import android.content.Intent;
+import android.content.ClipData;
+import android.content.ClipDescription;
+import android.content.ClipboardManager;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
+import android.widget.LinearLayout;
+import java.util.List;
 
 public final class ImeFlowTest extends Instrumentation {
+    private static final String PASTE = "Вставить из буфера", NEXT_WORD = "Следующее слово: ";
     private UiAutomation ui;
     private FixtureActivity app;
-    private boolean holds, choices, comma;
+    private boolean holds, choices, comma, suggestions;
     private EditText field;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args); holds=args!=null && "holds".equals(args.getString("suite"));
         choices=args!=null && "choices".equals(args.getString("suite"));
-        comma=args!=null && "comma".equals(args.getString("suite")); start();
+        comma=args!=null && "comma".equals(args.getString("suite"));
+        suggestions=args!=null && "suggestions".equals(args.getString("suite")); start();
     }
 
     @Override public void onStart() {
@@ -55,8 +64,13 @@ public final class ImeFlowTest extends Instrumentation {
                 out.putString("stream","\nPASS: comma spacing, existing spaces, swipe punctuation and password fields.\n");
                 finish(-1,out); return;
             }
+            if(suggestions) {
+                testSuggestions();
+                out.putString("stream","\nPASS: RU/EN next words, Russian fallback, English texting continuation and capital I, live clipboard filtering and explicit selection paste, private editors and stale cursor/editor isolation.\n");
+                finish(-1,out); return;
+            }
             focus(app.privateText);
-            if(findEither("RU","EN").getText().toString().equals("EN")) tap("EN");
+            if(findNode("RU","EN").getText().toString().equals("EN")) tap("EN");
             for(String ru:new String[]{"да","привет"}) {
                 glide(ru); expect(ru+" "); clear();
             }
@@ -93,9 +107,9 @@ public final class ImeFlowTest extends Instrumentation {
         SystemClock.sleep(450);
     }
     private void clear() { setText(""); }
-    private String readText() {
+    private String readText(EditText editor) {
         final String[] actual={""};
-        runOnMainSync(() -> actual[0]=field.getText().toString());
+        runOnMainSync(() -> actual[0]=editor.getText().toString());
         return actual[0];
     }
     private void testHolds() {
@@ -109,7 +123,7 @@ public final class ImeFlowTest extends Instrumentation {
         SystemClock.sleep(1000);
         inject(down,MotionEvent.ACTION_UP,del.exactCenterX(),del.exactCenterY());
         SystemClock.sleep(260);
-        String shortened=readText();
+        String shortened=readText(field);
         if(shortened.length()>=14 || !seed.startsWith(shortened))
             throw new AssertionError("Hold did not remove multiple characters individually: ["+shortened+"]");
         SystemClock.sleep(380); expect(shortened);
@@ -120,10 +134,14 @@ public final class ImeFlowTest extends Instrumentation {
         Rect opener=find("123");
         down=SystemClock.uptimeMillis();
         inject(down,MotionEvent.ACTION_DOWN,opener.exactCenterX(),opener.exactCenterY());
-        // Android 9's accessibility cache can be stale while a pointer is still down.
         SystemClock.sleep(1850);
-        int ry=Math.round(opener.exactCenterY()-2*(opener.exactCenterY()-del.exactCenterY()));
-        Rect sign=new Rect(opener.left,ry,opener.left+Math.round(opener.width()*.69f),ry+1);
+        Rect sign;
+        if(Build.VERSION.SDK_INT>=34) sign=find("@");
+        else {
+            // Android 9's accessibility cache can be stale while a pointer is still down.
+            int ry=Math.round(opener.exactCenterY()-2*(opener.exactCenterY()-del.exactCenterY()));
+            sign=new Rect(opener.left,ry,opener.left+Math.round(opener.width()*.69f),ry+1);
+        }
         for(int i=1;i<=4;i++) {
             float f=i/4f;
             inject(down,MotionEvent.ACTION_MOVE,opener.exactCenterX()*(1-f)+sign.exactCenterX()*f,
@@ -171,7 +189,7 @@ public final class ImeFlowTest extends Instrumentation {
         android.util.Log.i("GigaImeTest","PASS idle microphone LED, gray pixels="+matches);
     }
     private void testChoices() {
-        if(findEither("RU","EN").getText().toString().equals("EN")) tap("EN");
+        if(findNode("RU","EN").getText().toString().equals("EN")) tap("EN");
         find("RU");
         clear();
         glide("да"); expect("да ");
@@ -196,12 +214,136 @@ public final class ImeFlowTest extends Instrumentation {
         tap(","); expect("слово, дальше");
         focus(app.privateText);
         clear();
-        if(findEither("RU","EN").getText().toString().equals("EN")) tap("EN");
+        if(findNode("RU","EN").getText().toString().equals("EN")) tap("EN");
         glide("да"); expect("да ");
         tap(","); expect("да, ");
         focus(app.password);
         setText("word");
         tap(","); expect("word,");
+    }
+    private void testSuggestions() {
+        setClipboard(clipboardText(""));
+        try {
+            EditText[] second={null};
+            runOnMainSync(() -> {
+                EditText editor=new EditText(app);
+                editor.setInputType(app.normal.getInputType());
+                editor.setHint("Second normal editor");
+                ((LinearLayout)app.normal.getParent()).addView(editor);
+                second[0]=editor;
+            });
+            testNextWords(second[0]);
+            testClipboard(second[0]);
+        } finally {
+            setClipboard(clipboardText(""));
+        }
+    }
+    private void testNextWords(EditText second) {
+        focus(app.normal);
+        if(findNode("RU","EN").getText().toString().equals("EN")) tap("EN");
+        spaceAfter("привет");
+        tap(NEXT_WORD+"как","как"); expect("привет как ");
+        spaceAfter("с днём");
+        tap(NEXT_WORD+"рождения","рождения"); expect("с днём рождения ");
+        tap("RU");
+        spaceAfter("hello");
+        tap(NEXT_WORD+"world","world"); expect("hello world ");
+        spaceAfter("can you text");
+        tap(NEXT_WORD+"me","me"); expect("can you text me ");
+        spaceAfter("you and");
+        tap(NEXT_WORD+"I"); expect("you and I ");
+
+        spaceAfter("hello");
+        findNode(NEXT_WORD+"world","world");
+        runOnMainSync(() -> field.setSelection(0));
+        expectQuiet("cursor moved off the prediction context","hello ",NEXT_WORD,"world");
+
+        spaceAfter("hello");
+        findNode(NEXT_WORD+"world","world");
+        focus(second);
+        expectQuiet("switched normal editors","",PASTE,NEXT_WORD,"world");
+        if(!"hello ".equals(readText(app.normal)))
+            throw new AssertionError("Changing editor modified the old prediction context");
+    }
+    private void testClipboard(EditText second) {
+        ClipData sensitive=clipboardText("Sensitive fixture text");
+        PersistableBundle flags=new PersistableBundle();
+        flags.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE,true);
+        sensitive.getDescription().setExtras(flags);
+        expectBlockedClipboard("empty text",clipboardText(""));
+        expectBlockedClipboard("intent-only",ClipData.newIntent("Non-text fixture",
+            new Intent("com.dot.gigafixture.CLIPBOARD_FIXTURE")));
+        expectBlockedClipboard("sensitive text",sensitive);
+
+        setClipboard(clipboardText("Previous fixture text"));
+        findNode(PASTE);
+        focus(app.normal);
+        setText("left old right");
+        runOnMainSync(() -> field.setSelection(5,8));
+        findNode(PASTE);
+        expectQuiet("selected replacement range","left old right");
+        setClipboard(clipboardText("latest fixture text"));
+        expectQuiet("clipboard updated with keyboard shown","left old right");
+        tap(PASTE); expect("left latest fixture text right");
+        if(!readText(second).isEmpty()) throw new AssertionError("Paste modified the previous editor");
+
+        for(EditText editor:new EditText[]{app.privateText,app.password}) {
+            String kind=editor==app.privateText ? "incognito" : "password";
+            focus(second);
+            setClipboard(clipboardText("Visible in normal editor"));
+            findNode(PASTE);
+            focus(editor);
+            expectQuiet("entered "+kind,"",PASTE,NEXT_WORD,"world");
+            spaceAfter("hello");
+            expectQuiet("completed word in "+kind,"hello ",PASTE,NEXT_WORD,"world");
+            setClipboard(clipboardText("Changed in private editor"));
+            expectQuiet("clipboard updated in "+kind,"hello ",PASTE,NEXT_WORD,"world");
+        }
+    }
+    private void expectBlockedClipboard(String kind,ClipData blocked) {
+        setClipboard(clipboardText("Previous fixture text"));
+        findNode(PASTE);
+        expectQuiet("valid clipboard before "+kind,"");
+        setClipboard(blocked);
+        expectQuiet("blocked clipboard: "+kind,"",PASTE);
+    }
+    private void spaceAfter(String word) {
+        setText(word);
+        gesture(new Rect[]{find("Пробел")},60);
+        expect(word+" ");
+    }
+    private static ClipData clipboardText(String text) {
+        return ClipData.newPlainText("IME fixture",text);
+    }
+    private void setClipboard(ClipData clip) {
+        ClipDescription description=clip.getDescription();
+        PersistableBundle extras=description.getExtras();
+        if(extras==null) extras=new PersistableBundle();
+        // Keep the emulator's SystemUI clipboard overlay out of the IME observation.
+        extras.putBoolean("com.android.systemui.SUPPRESS_CLIPBOARD_OVERLAY",true);
+        description.setExtras(extras);
+        runOnMainSync(() -> app.getSystemService(ClipboardManager.class).setPrimaryClip(clip));
+    }
+    private void expectQuiet(String step,String text,String... absent) {
+        long end=SystemClock.uptimeMillis()+3000, quietSince=-1;
+        boolean spaceVisible=false;
+        AccessibilityNodeInfo forbidden=null;
+        do {
+            String actual=readText(field);
+            if(!text.equals(actual)) throw new AssertionError(step+": expected unchanged ["+text+"], got ["+actual+"]");
+            List<AccessibilityWindowInfo> current=keyboardWindows();
+            spaceVisible=visibleImeNode(current,"Пробел")!=null;
+            forbidden=visibleImeNode(current,absent);
+            if(spaceVisible && forbidden==null) {
+                long now=SystemClock.uptimeMillis();
+                if(quietSince<0) quietSince=now;
+                if(now-quietSince>=750) return;
+            } else quietSince=-1;
+            SystemClock.sleep(85);
+        } while(SystemClock.uptimeMillis()<end);
+        throw new AssertionError(step+": IME did not settle (space key "+(spaceVisible?"present":"absent")
+            +(absent.length==0 ? "" : "; forbidden ["+String.join(" / ",absent)+"] "
+                +(forbidden==null ? "absent" : "present: "+forbidden.getContentDescription()+" / "+forbidden.getText()))+")");
     }
     private void expect(String text) {
         long end=SystemClock.uptimeMillis()+4500;
@@ -219,48 +361,49 @@ public final class ImeFlowTest extends Instrumentation {
         for(AccessibilityWindowInfo w:ui.getWindows()) out.append(w.getType()).append(' ').append(w.getTitle()).append(';');
         return out.toString();
     }
-    private AccessibilityNodeInfo walk(AccessibilityNodeInfo node,String label) {
+    private AccessibilityNodeInfo walk(AccessibilityNodeInfo node,String... labels) {
         if(node==null) return null;
-        CharSequence t=node.getText(), d=node.getContentDescription();
-        if(node.isVisibleToUser() && (label.contentEquals(t==null ? "" : t) || (label.endsWith(": ") ? d!=null && d.toString().startsWith(label) : label.contentEquals(d==null ? "" : d))))
-            return node;
+        if(node.isVisibleToUser()) {
+            CharSequence t=node.getText(), d=node.getContentDescription();
+            for(String label:labels) {
+                if(label.contentEquals(t==null ? "" : t) || (label.endsWith(": ") ? d!=null && d.toString().startsWith(label) : label.contentEquals(d==null ? "" : d)))
+                    return node;
+            }
+        }
         for(int i=0;i<node.getChildCount();i++) {
-            AccessibilityNodeInfo candidate=walk(node.getChild(i),label);
+            AccessibilityNodeInfo candidate=walk(node.getChild(i),labels);
             if(candidate!=null) return candidate;
         }
         return null;
     }
-    private AccessibilityNodeInfo findEither(String first,String second) {
-        long end=SystemClock.uptimeMillis()+10000;
-        do {
-            for(AccessibilityWindowInfo w:ui.getWindows()) {
-                if(w.getType()!=AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue;
-                AccessibilityNodeInfo n=walk(w.getRoot(),first);
-                if(n==null) n=walk(w.getRoot(),second);
-                if(n!=null) return n;
-            }
-            SystemClock.sleep(120);
-        } while(SystemClock.uptimeMillis()<end);
-        throw new AssertionError("Neither language key is visible");
+    private AccessibilityNodeInfo visibleImeNode(List<AccessibilityWindowInfo> windows,String... labels) {
+        if(labels.length==0) return null;
+        for(AccessibilityWindowInfo w:windows) {
+            if(w.getType()!=AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue;
+            AccessibilityNodeInfo n=walk(w.getRoot(),labels);
+            if(n!=null) return n;
+        }
+        return null;
     }
-    private AccessibilityNodeInfo findNode(String label) {
+    private List<AccessibilityWindowInfo> keyboardWindows() {
+        if(Build.VERSION.SDK_INT>=34) ui.clearCache();
+        return ui.getWindows();
+    }
+    private AccessibilityNodeInfo findNode(String... labels) {
         long end=SystemClock.uptimeMillis()+10000;
         do {
-            for(AccessibilityWindowInfo w:ui.getWindows()) {
-                if(w.getType()!=AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue;
-                AccessibilityNodeInfo n=walk(w.getRoot(),label);
-                if(n!=null) return n;
-            }
+            AccessibilityNodeInfo n=visibleImeNode(keyboardWindows(),labels);
+            if(n!=null) return n;
             SystemClock.sleep(120);
         } while(SystemClock.uptimeMillis()<end);
-        throw new AssertionError("Keyboard key not found: "+label);
+        throw new AssertionError("Keyboard key not found: "+String.join(" or ",labels));
     }
     private Rect find(String label) {
         Rect r=new Rect(); findNode(label).getBoundsInScreen(r); return r;
     }
-    private void tap(String landmark) {
-        if(!findNode(landmark).performAction(AccessibilityNodeInfo.ACTION_CLICK))
-            throw new AssertionError("Accessibility click rejected: "+landmark);
+    private void tap(String... labels) {
+        if(!findNode(labels).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            throw new AssertionError("Accessibility click rejected: "+String.join(" or ",labels));
         SystemClock.sleep(450);
     }
     private void glide(String word) {
