@@ -175,18 +175,28 @@ public final class ImeFlowTest extends Instrumentation {
         expect("@");
     }
     private void testIdleLamp() {
-        Rect mic=find("Начать диктовку. Удерживайте, чтобы говорить, пока держите");
-        android.graphics.Bitmap screenshot=ui.takeScreenshot();
-        if(screenshot==null) throw new AssertionError("No screenshot");
         float d=app.getResources().getDisplayMetrics().density;
-        int x=Math.round(mic.right-9f*d), y=Math.round(mic.bottom-9f*d), matches=0;
-        for(int dx=-4;dx<=4;dx++) for(int dy=-4;dy<=4;dy++) {
-            int p=screenshot.getPixel(x+dx,y+dy);
-            int r=android.graphics.Color.red(p),g=android.graphics.Color.green(p),b=android.graphics.Color.blue(p);
-            if(r>=80&&r<=175&&g>=95&&g<=185&&b>=110&&b<=200) matches++;
-        }
-        if(matches<4) throw new AssertionError("No recognizable idle LED, gray pixels="+matches);
-        android.util.Log.i("GigaImeTest","PASS idle microphone LED, gray pixels="+matches);
+        long end=SystemClock.uptimeMillis()+3000;
+        int matches;
+        do {
+            Rect mic=find("Начать диктовку. Удерживайте, чтобы говорить, пока держите");
+            android.graphics.Bitmap screenshot=ui.takeScreenshot();
+            if(screenshot==null) throw new AssertionError("No screenshot");
+            int x=Math.round(mic.right-9f*d), y=Math.round(mic.bottom-9f*d);
+            matches=0;
+            // Accessibility can expose the key before the IME has slid onto the screen.
+            if(x>=4 && y>=4 && x+4<screenshot.getWidth() && y+4<screenshot.getHeight()) {
+                for(int dx=-4;dx<=4;dx++) for(int dy=-4;dy<=4;dy++) {
+                    int p=screenshot.getPixel(x+dx,y+dy);
+                    int r=android.graphics.Color.red(p),g=android.graphics.Color.green(p),b=android.graphics.Color.blue(p);
+                    if(r>=80&&r<=175&&g>=95&&g<=185&&b>=110&&b<=200) matches++;
+                }
+            }
+            screenshot.recycle();
+            if(matches>=4) return;
+            SystemClock.sleep(85);
+        } while(SystemClock.uptimeMillis()<end);
+        throw new AssertionError("No recognizable idle LED, gray pixels="+matches);
     }
     private void testChoices() {
         if(findNode("RU","EN").getText().toString().equals("EN")) tap("EN");
