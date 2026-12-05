@@ -2,6 +2,8 @@ package com.dot.gigaime;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 
 final class SwipePrefs {
     private static final String STORE = "keyboard_options";
@@ -16,7 +18,26 @@ final class SwipePrefs {
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences(STORE,0); }
     static boolean enabled(Context c) { return prefs(c).getBoolean(SWIPE,true); }
     static void enabled(Context c, boolean value) { prefs(c).edit().putBoolean(SWIPE,value).apply(); }
-    static boolean nextWordSuggestions(Context c) { return prefs(c).getBoolean(NEXT_WORD_SUGGESTIONS,true); }
+    static boolean nextWordSuggestions(Context c) {
+        SharedPreferences options = prefs(c);
+        if (options.contains(NEXT_WORD_SUGGESTIONS))
+            return options.getBoolean(NEXT_WORD_SUGGESTIONS, false);
+        // Legacy installs without a saved choice used to have suggestions enabled.
+        boolean enabled = wasUpdated(c);
+        options.edit().putBoolean(NEXT_WORD_SUGGESTIONS, enabled).apply();
+        return enabled;
+    }
+
+    private static boolean wasUpdated(Context c) {
+        try {
+            PackageInfo installed = c.getPackageManager().getPackageInfo(c.getPackageName(), 0);
+            // A new profile can install an existing package after its last update.
+            return installed.lastUpdateTime > installed.firstInstallTime;
+        } catch (PackageManager.NameNotFoundException unavailable) {
+            return false;
+        }
+    }
+
     static void nextWordSuggestions(Context c, boolean value) { prefs(c).edit().putBoolean(NEXT_WORD_SUGGESTIONS,value).apply(); }
     static boolean deleteWords(Context c) { return prefs(c).getBoolean(DELETE_WORDS,false); }
     static void deleteWords(Context c, boolean value) { prefs(c).edit().putBoolean(DELETE_WORDS,value).apply(); }
