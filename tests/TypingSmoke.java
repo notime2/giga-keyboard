@@ -209,5 +209,52 @@ public final class TypingSmoke {
         require(LetterSymbols.hint('е', true, false, false) == null && LetterSymbols.hint('ъ', true, false, true) == null,
             "no hints when off or missing");
         System.out.println("Letter symbol table passed");
+        checkNextWords(Path.of(args[0], "next-words.bin"), Path.of(args[1]));
+    }
+
+    private static String unescape(String s) {
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c != '\\' || i + 1 == s.length()) { out.append(c); continue; }
+            char n = s.charAt(++i);
+            out.append(n == 't' ? '\t' : n == 'n' ? '\n' : n);
+        }
+        return out.toString();
+    }
+
+    private static void checkNextWords(Path asset, Path cases) throws IOException {
+        NextWordLexicon lexicon;
+        try (InputStream in = Files.newInputStream(asset)) { lexicon = NextWordLexicon.read(in); }
+        int count = 0, shown = 0;
+        for (String line : Files.readAllLines(cases, StandardCharsets.UTF_8)) {
+            if (line.startsWith("#") || line.isEmpty()) continue;
+            String[] parts = line.split("\t", -1);
+            String prefix = unescape(parts[1]);
+            String[] expected = Arrays.copyOfRange(parts, 2, parts.length);
+            String[] got = lexicon.following(prefix, prefix.length(), true, parts[0].equals("ru"));
+            require(Arrays.equals(got == null ? new String[0] : got, expected),
+                "next words for [" + prefix + "]: " + Arrays.toString(got) + " != " + Arrays.toString(expected));
+            count++;
+            if (got != null) shown++;
+        }
+        require(count >= 1000 && shown * 10 >= count * 9, "parity cases: " + shown + "/" + count);
+        String[] start = lexicon.following("", 0, true, true);
+        require(start != null && start.length == 3 && Arrays.asList(start).contains("я"), "RU sentence start " + Arrays.toString(start));
+        require(lexicon.following("", 0, false, true) == null, "unknown field start");
+        require(lexicon.following("Привет", 6, true, true) == null, "no suggestion inside a word");
+        require(lexicon.following("Привет « ", 9, true, true) == null, "no suggestion after a quote");
+        require(lexicon.following("в 2020 ", 7, true, true) == null, "no suggestion after a number");
+        String[] full = lexicon.following("Привет, как ", 12, true, true);
+        require(full != null && full == lexicon.following("ет, как ", 8, false, true), "truncated window keeps two-word context");
+        require(lexicon.following("Спасибо ", 8, true, true) == lexicon.following("Спасибо\u00a0", 8, true, true), "nbsp is a space");
+        require(Arrays.equals(lexicon.following("Спасибо. ", 9, true, true), lexicon.following("Спасибо\n", 8, true, true)),
+            "new line starts a sentence");
+        String[] en = lexicon.following("Thank ", 6, true, false);
+        require(en != null && "you".equals(en[0]), "EN thank -> " + Arrays.toString(en));
+        String[] i = lexicon.following("", 0, true, false);
+        require(i != null && Arrays.asList(i).contains("I"), "EN start offers capital I " + Arrays.toString(i));
+        require(lexicon.following("I\u2019m ", 4, true, false) == lexicon.following("i'm ", 4, true, false), "curly apostrophe");
+        System.out.println("Next-word table: " + count + " parity cases, " + shown + " with suggestions, edge cases passed");
     }
 }
