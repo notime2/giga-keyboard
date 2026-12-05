@@ -11,38 +11,31 @@ https://github.com/hermitdave/FrequencyWords/tree/525f9b560de45753a5ea01069454e7
 https://creativecommons.org/licenses/by-sa/4.0/
 The lists are separate files. During running, the app merges their candidates with the AOSP lexicon.
 
-`next-words.tsv` is a ranked continuation table licensed under
-[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+`next-words.bin` is a ranked continuation table licensed under
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). It contains
+word bigram and trigram continuations (top 3) for Russian and English and no
+source sentences or typed user text.
 
-- Russian primary table: [UD Russian Taiga](https://universaldependencies.org/treebanks/ru_taiga/index.html),
-  Universal Dependencies 2.19, Olga Lyashevskaya, Olga Rudina, Natalia Vlasova
-  and Anna Zhuravleva, [pinned source](https://github.com/UniversalDependencies/UD_Russian-Taiga/tree/25ec1a29bedcb51b8ca48f31b26f2cd8818739db).
-  Counted consecutive lowercase word forms separated by whitespace within a
-  sentence, excluding multiword tokens, proper nouns, uncategorized tokens,
-  repeated words and common profanity. Kept the 1,800 most frequent contexts
-  with at least one pair occurring three or more times and up to three
-  followers. `привет как` is a deliberate exception. These rows are unchanged.
-- Russian reserve: Helium314's [experimental Russian AOSP dictionary](https://codeberg.org/Helium314/aosp-dictionaries/raw/branch/main/dictionaries/main_ru__experimental.dict),
-  [source notice](https://codeberg.org/Helium314/aosp-dictionaries/src/branch/main/wordlists/main_ru__experimental.source).
-  Based on the [Leipzig Corpora Collection](https://wortschatz.uni-leipzig.de/en/download/),
-  Universität Leipzig, CC BY 4.0 (D. Goldhahn, T. Eckart and U. Quasthoff,
-  *Building Large Monolingual Dictionaries at the Leipzig Corpora Collection*,
-  LREC 2012). Adds rows only where the primary table has none and only suggests
-  words already used as followers by the primary table. Limit: 128 KiB.
-- English: vvilla-01's [Enhanced English (US) HeliBoard dictionary](https://github.com/vvilla-01/heliboard-enhanced-dictionaries/tree/1fc8f69097336491d9429fa827ef3743d792f80a),
-  CC BY-SA 4.0; [upstream license and attribution](https://github.com/vvilla-01/heliboard-enhanced-dictionaries/blob/1fc8f69097336491d9429fa827ef3743d792f80a/LICENSE.md).
-  Derived frequencies are from Robyn Speer's wordfreq (data CC BY-SA 4.0);
-  vocabulary is from AOSP LatinIME (Apache-2.0), SCOWL by Kevin Atkinson, and
-  Leipzig Corpora Collection. Bigrams are from Leipzig Corpora Collection,
-  Peter Norvig's Google Web Trillion Word Corpus counts, and curated phrases.
-  Offensive-word flags include data from LDNOOBW (CC BY 4.0). Limit: 192 KiB.
+- [Tatoeba](https://tatoeba.org/) per-language sentence exports `rus_sentences.tsv`
+  and `eng_sentences.tsv`, [CC BY 2.0 FR](https://creativecommons.org/licenses/by/2.0/fr/)
+  (some sentences CC0). The exports are updated weekly; the SHA-256 of the
+  snapshot used is pinned in `scripts/prepare-next-words.py`.
+- [Leipzig Corpora Collection](https://wortschatz.uni-leipzig.de/en/download/),
+  Universität Leipzig, CC BY 4.0: `rus-ru_web-public_2019_1M`, `rus_news_2023_1M`,
+  `eng-com_web-public_2018_1M`, `eng_news_2023_1M` (D. Goldhahn, T. Eckart and
+  U. Quasthoff, *Building Large Monolingual Dictionaries at the Leipzig Corpora
+  Collection*, LREC 2012).
+- English offensive-word filter: [LDNOOBW](https://github.com/LDNOOBW/List-of-Dirty-Naughty-Obscene-and-Otherwise-Bad-Words/tree/5faf2ba42d7b1c0977169ec3611df25a3c08eb13),
+  CC BY 4.0. Russian obscene roots are filtered by a pattern in the generator.
 
-The generated sections use the published bigram scores, lowercase alphabetic
-forms (retaining uppercase English `I`), and up to three continuations per
-context. Entries flagged as non-words or potentially offensive are excluded.
-Contexts are kept in unigram frequency order within each size budget, with
-alphabetic ties. The table contains no source sentences or typed user text.
+Transformations: sentences were deduplicated and tokenised into lowercase word
+forms (Russian hyphenated words and English contractions kept) and boundaries
+(sentence start, comma, colon, dash). Counts were normalised per corpus and mixed
+with weights Tatoeba 1, web 1, news 0.5. Capitalised words inside sentences
+(names), obscene words, repeated words and stray single letters are never
+suggested. Kept: the most frequent 60,000 Russian and 30,000 English one-word
+contexts, and up to 120,000 Russian and 80,000 English two-word contexts whose
+merged result differs from the one-word row.
 
-To regenerate, download the above dictionaries as `ru-heliboard.dict` and
-`en-heliboard.dict`, then run `python3 scripts/prepare-next-words.py <directory>`.
-The helper verifies the pinned SHA-256 values before reading either file.
+To regenerate, run `python3 scripts/prepare-next-words.py <directory> --download`.
+The helper verifies the pinned SHA-256 values before reading any file.

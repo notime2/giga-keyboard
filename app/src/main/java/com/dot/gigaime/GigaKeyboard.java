@@ -569,7 +569,7 @@ public final class GigaKeyboard extends InputMethodService {
         if(!nextWordsEnabled || nextWordsRequested) return;
         nextWordsRequested=true;
         swipeWorker.execute(() -> {
-            try(var source=new InputStreamReader(getAssets().open("dictionaries/next-words.tsv"),StandardCharsets.UTF_8)) {
+            try(var source=getAssets().open("dictionaries/next-words.bin")) {
                 NextWordLexicon loaded=NextWordLexicon.read(source);
                 ui.post(() -> {
                     if(destroyed) return;
@@ -789,12 +789,13 @@ public final class GigaKeyboard extends InputMethodService {
             int end=surrounding.getSelectionEnd();
             CharSequence text=surrounding.getText();
             int position=surrounding.getOffset()<0 ? cursor : surrounding.getOffset()+end;
-            return prediction(nextWords.following(text,end,russian),position,end==text.length() ? -1 : text.charAt(end));
+            return prediction(nextWords.following(text,end,surrounding.getOffset()==0,russian),position,
+                end==text.length() ? -1 : text.charAt(end));
         }
         if(cursor<0) return null;
         CharSequence before=target.getTextBeforeCursor(NextWordLexicon.CONTEXT,0);
         if(before==null) return null;
-        String[] words=nextWords.following(before,before.length(),russian);
+        String[] words=nextWords.following(before,before.length(),before.length()<NextWordLexicon.CONTEXT,russian);
         if(words==null || !unselected(target)) return null;
         CharSequence after=target.getTextAfterCursor(1,0);
         return after==null ? null : prediction(words,cursor,after.length()==0 ? -1 : after.charAt(0));
