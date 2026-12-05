@@ -1,9 +1,9 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.dot.gigamin.stable" android:versionCode="21" android:versionName="0.8.9">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.dot.gigamin.stable" android:versionCode="22" android:versionName="0.8.10">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <application android:label="@string/app_name" android:icon="@drawable/keyboard_icon"
-        android:allowBackup="false" android:extractNativeLibs="false" android:usesCleartextTraffic="false" android:theme="@android:style/Theme.Material.Light.NoActionBar" >
+        android:allowBackup="false" android:extractNativeLibs="false" android:usesCleartextTraffic="false" android:theme="@style/GigaSetupTheme" >
         <activity android:name="com.dot.gigaime.SetupActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>

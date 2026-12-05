@@ -209,7 +209,50 @@ public final class TypingSmoke {
         require(LetterSymbols.hint('е', true, false, false) == null && LetterSymbols.hint('ъ', true, false, true) == null,
             "no hints when off or missing");
         System.out.println("Letter symbol table passed");
+        checkThemePalette();
         checkNextWords(Path.of(args[0], "next-words.bin"), Path.of(args[1]));
+    }
+
+    private static double luminance(int argb) {
+        double r = ((argb >> 16) & 0xFF) / 255.0;
+        double g = ((argb >> 8) & 0xFF) / 255.0;
+        double b = (argb & 0xFF) / 255.0;
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+
+    private static void checkThemePalette() {
+        require(ThemePalette.normalizeMode(-1) == ThemePalette.SYSTEM && ThemePalette.normalizeMode(99) == ThemePalette.SYSTEM,
+            "invalid theme modes fall back to SYSTEM");
+        require(ThemePalette.normalizeMode(ThemePalette.AMOLED) == ThemePalette.AMOLED, "AMOLED mode preserved");
+        require(ThemePalette.resolve(ThemePalette.SYSTEM, false) == ThemePalette.LIGHT_INDIGO, "SYSTEM + day -> light");
+        require(ThemePalette.resolve(ThemePalette.SYSTEM, true) == ThemePalette.DARK_INDIGO, "SYSTEM + night -> dark");
+        require(ThemePalette.resolve(ThemePalette.LIGHT, true) == ThemePalette.LIGHT_INDIGO, "LIGHT overrides night");
+        require(ThemePalette.resolve(ThemePalette.DARK, false) == ThemePalette.DARK_INDIGO, "DARK overrides day");
+        require(ThemePalette.resolve(ThemePalette.AMOLED, false) == ThemePalette.AMOLED_INDIGO
+            && ThemePalette.resolve(ThemePalette.AMOLED, true) == ThemePalette.AMOLED_INDIGO, "AMOLED overrides system");
+        require(ThemePalette.AMOLED_INDIGO.kbBg == 0xFF000000 && ThemePalette.AMOLED_INDIGO.page == 0xFF000000,
+            "AMOLED uses pure black tray and page");
+        require(luminance(ThemePalette.AMOLED_INDIGO.kbBg) < luminance(ThemePalette.AMOLED_INDIGO.kbStrip)
+            && luminance(ThemePalette.AMOLED_INDIGO.kbStrip) < luminance(ThemePalette.AMOLED_INDIGO.kbKeySecondary),
+            "AMOLED strip sits cleanly between black tray and secondary keys");
+        require(!ThemePalette.LIGHT_INDIGO.dark && ThemePalette.DARK_INDIGO.dark && ThemePalette.AMOLED_INDIGO.dark,
+            "dark flags match");
+        for (ThemePalette d : new ThemePalette[]{ThemePalette.DARK_INDIGO, ThemePalette.AMOLED_INDIGO}) {
+            require(luminance(d.kbBg) < luminance(d.kbKeySecondary) && luminance(d.kbKeySecondary) < luminance(d.kbKeyPrimary),
+                "dark key elevation order: tray < secondary < primary");
+            require(d.kbChipMain != d.kbChipRegular && luminance(d.kbChipMain) > luminance(d.kbChipRegular),
+                "dark primary candidate chip stands out over regular chips");
+        }
+        for (ThemePalette p : new ThemePalette[]{ThemePalette.LIGHT_INDIGO, ThemePalette.DARK_INDIGO, ThemePalette.AMOLED_INDIGO}) {
+            int idle = p.ledIdleFill;
+            int r = (idle >> 16) & 0xFF, g = (idle >> 8) & 0xFF, b = idle & 0xFF;
+            require(r >= 80 && r <= 175 && g >= 95 && g <= 185 && b >= 110 && b <= 200,
+                "idle LED stays in ImeFlowTest gray range: " + Integer.toHexString(idle));
+            require(ThemePalette.lerpRgb(p.ledIdleFill, p.ledLitFill, 0f) == p.ledIdleFill
+                && ThemePalette.lerpRgb(p.ledIdleFill, p.ledLitFill, 1f) == p.ledLitFill,
+                "LED lerp endpoints preserve exact colors");
+        }
+        System.out.println("ThemePalette: mode resolution, dark/AMOLED hierarchy and LED bounds passed");
     }
 
     private static String unescape(String s) {

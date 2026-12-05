@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 
 final class SwipePrefs {
     private static final String STORE = "keyboard_options";
@@ -14,6 +15,7 @@ final class SwipePrefs {
     private static final String LETTER_SYMBOLS = "letter_symbols";
     private static final String LEGACY_KEYBOARD_HEIGHT = "keyboard_height";
     private static final String KEYBOARD_HEIGHT_DP = "keyboard_height_dp";
+    static final String THEME_MODE = "theme_mode";
     static final int MIN_KEY_HEIGHT_DP = 35, NORMAL_KEY_HEIGHT_DP = 43, MAX_KEY_HEIGHT_DP = 51;
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences(STORE,0); }
     static boolean enabled(Context c) { return prefs(c).getBoolean(SWIPE,true); }
@@ -55,5 +57,17 @@ final class SwipePrefs {
     }
     static void keyboardHeightDp(Context c, int height) {
         if (height != keyboardHeightDp(c)) prefs(c).edit().putInt(KEYBOARD_HEIGHT_DP, height).apply();
+    }
+    static int themeMode(Context c) {
+        return ThemePalette.normalizeMode(prefs(c).getInt(THEME_MODE, ThemePalette.SYSTEM));
+    }
+    static void themeMode(Context c, int mode) {
+        int normalized = ThemePalette.normalizeMode(mode);
+        if (normalized != themeMode(c)) prefs(c).edit().putInt(THEME_MODE, normalized).apply();
+    }
+    static ThemePalette theme(Context c) {
+        int uiMode = c.getResources().getConfiguration().uiMode;
+        boolean night = (uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        return ThemePalette.resolve(themeMode(c), night);
     }
 }

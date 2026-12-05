@@ -20,13 +20,15 @@ final class MicKey extends FrameLayout {
     private final View lamp;
     private final GradientDrawable lens=new GradientDrawable();
     private final MicIcon icon=new MicIcon();
+    private ThemePalette theme;
     private ValueAnimator animation;
     private float lit;
     private int state;
 
     private int px(float dp) { return Math.round(dp*getResources().getDisplayMetrics().density); }
-    MicKey(Context context) {
+    MicKey(Context context, ThemePalette theme) {
         super(context);
+        this.theme=theme;
         iconView=new ImageView(context); iconView.setImageDrawable(icon);
         iconView.setScaleType(ImageView.ScaleType.FIT_XY);
         iconView.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -54,9 +56,8 @@ final class MicKey extends FrameLayout {
     }
     private void renderLamp(float t) {
         lit=t;
-        int r=(int)(143+40*t),g=(int)(151+87*t),b=(int)(168-19*t);
-        lens.setColor(0xFF000000 | r<<16 | g<<8 | b);
-        lens.setStroke(Math.max(1,px(.75f)), t>.35f ? 0xFF548A43 : 0xFF596580);
+        lens.setColor(ThemePalette.lerpRgb(theme.ledIdleFill,theme.ledLitFill,t));
+        lens.setStroke(Math.max(1,px(.75f)), t>.35f ? theme.ledLitStroke : theme.ledIdleStroke);
         lamp.invalidate();
     }
     @Override protected void onDetachedFromWindow() {
@@ -71,7 +72,7 @@ final class MicKey extends FrameLayout {
             int stack=canvas.save();
             canvas.translate(bounds.exactCenterX(),bounds.exactCenterY());
             canvas.scale(bounds.width()/23f,bounds.height()/23f);
-            paint.setColor(isEnabled()?0xFF18223C:0xFF657083);
+            paint.setColor(isEnabled()?theme.kbInk:theme.kbMicDisabled);
             paint.setStyle(Paint.Style.FILL);
             if(state==VoiceIndicator.RECORDING) {
                 canvas.drawRoundRect(-6,-6,6,6,2,2,paint);

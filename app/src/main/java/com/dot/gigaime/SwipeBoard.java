@@ -2,7 +2,6 @@ package com.dot.gigaime;
 
 import android.content.Context;
 import android.graphics.Canvas;
-import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
@@ -47,9 +46,11 @@ final class SwipeBoard extends LinearLayout {
     private final Runnable holdTimer = this::fireHold;
     private final Paint popupFill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint popupText = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private ThemePalette theme;
 
-    SwipeBoard(Context context, Listener listener, HeldKeys.Action heldAction) {
+    SwipeBoard(Context context, ThemePalette theme, Listener listener, HeldKeys.Action heldAction) {
         super(context);
+        this.theme = theme;
         this.listener = listener;
         this.held=new HeldKeys(this,heldAction);
         setOrientation(VERTICAL);
@@ -57,9 +58,14 @@ final class SwipeBoard extends LinearLayout {
         slopPx = ViewConfiguration.get(context).getScaledTouchSlop();
         motion = new GlideMotion(Math.max(slopPx, 8 * density));
         popupText.setTextAlign(Paint.Align.CENTER);
-        trail.setColor(0xBA4059D0); trail.setStrokeWidth(4*density);
+        trail.setColor(theme.kbSwipeTrail); trail.setStrokeWidth(4*density);
         trail.setStyle(Paint.Style.STROKE); trail.setStrokeCap(Paint.Cap.ROUND);
         trail.setStrokeJoin(Paint.Join.ROUND);
+    }
+    void setTheme(ThemePalette next) {
+        this.theme = next;
+        trail.setColor(next.kbSwipeTrail);
+        invalidate();
     }
     void setSwipeEnabled(boolean enabled) { this.enabled = enabled; if (!enabled) cancelTrace(); }
     void resetLetters() { cancelTrace(); letters.clear(); held.clearKeys(); cancelHold(); }
@@ -295,20 +301,20 @@ final class SwipeBoard extends LinearLayout {
         if (swiping) canvas.drawPath(path, trail);
         if (!holding || holdOpts == null) return;
         float radius=8*density;
-        popupFill.setStyle(Paint.Style.FILL); popupFill.setColor(Color.WHITE);
+        popupFill.setStyle(Paint.Style.FILL); popupFill.setColor(theme.kbPopupBg);
         canvas.drawRoundRect(popup,radius,radius,popupFill);
         if(holdSel>=0) {
-            popupFill.setColor(0xFF364CB4);
+            popupFill.setColor(theme.kbAccent);
             canvas.drawRoundRect(popup.left+holdSel*cellW,popup.top,
                 popup.left+(holdSel+1)*cellW,popup.bottom,radius,radius,popupFill);
         }
         popupFill.setStyle(Paint.Style.STROKE); popupFill.setStrokeWidth(density);
-        popupFill.setColor(0xFFDCE3F4);
+        popupFill.setColor(theme.kbPopupStroke);
         canvas.drawRoundRect(popup,radius,radius,popupFill);
         popupText.setTextSize(18*density);
         float ty=popup.centerY()-(popupText.ascent()+popupText.descent())/2;
         for(int i=0;i<holdOpts.length;i++) {
-            popupText.setColor(i==holdSel ? Color.WHITE : 0xFF18223C);
+            popupText.setColor(i==holdSel ? theme.kbOnAccent : theme.kbInk);
             canvas.drawText(holdOpts[i],popup.left+(i+.5f)*cellW,ty,popupText);
         }
     }

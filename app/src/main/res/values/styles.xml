@@ -1,0 +1,5 @@
+<resources>
+    <style name="GigaSetupTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F2F5FC</item>
+    </style>
+</resources>
