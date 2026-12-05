@@ -9,15 +9,21 @@ import android.view.View;
 final class VoiceIndicator extends View {
     static final int RECORDING = 1, DECODING = 2;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private ThemePalette theme;
     private int state;
     private long start;
     private float level;
 
-    VoiceIndicator(Context context) {
+    VoiceIndicator(Context context, ThemePalette theme) {
         super(context);
+        this.theme = theme;
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
         setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
         setVisibility(GONE);
+    }
+    void setTheme(ThemePalette next) {
+        this.theme = next;
+        invalidate();
     }
     void show(int next) {
         if (state != next) {
@@ -37,7 +43,7 @@ final class VoiceIndicator extends View {
             float falloff = 1f - Math.abs(i)/16f;
             float amp = state == RECORDING ? 3 + 13*level : 7;
             float h = (3 + amp * falloff * (.45f + .55f*(float)Math.abs(Math.sin(t*.69 + i*.48)))) * d;
-            paint.setColor(state == RECORDING ? 0xFF4258C8 : 0xFF6B74AA);
+            paint.setColor(state == RECORDING ? theme.kbVoiceRec : theme.kbVoiceDec);
             paint.setAlpha(255 - 6*Math.abs(i));
             float x = mid + i*5f*d;
             c.drawRoundRect(x-1.25f*d,y-h/2,x+1.25f*d,y+h/2,1.25f*d,1.25f*d,paint);

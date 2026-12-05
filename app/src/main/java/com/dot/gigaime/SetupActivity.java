@@ -21,12 +21,17 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.Window;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
+import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -38,21 +43,20 @@ import java.io.IOException;
 
 public final class SetupActivity extends Activity {
     static final String PRIVATE_VOICE_DEMO = "com.dot.gigaime.voice_demo";
+    private static final String STATE_SCROLL_Y = "scroll_y";
     private static final int IMPORT_DICTIONARY = 8, EXPORT_DICTIONARY = 9;
-    private static final int PAGE = 0xFFF2F5FC, CARD = 0xFFFFFFFF, LINE = 0xFFDCE3F4;
-    private static final int INK = 0xFF18223C, MUTED = 0xFF4A5878, ACCENT = 0xFF364CB4, TONAL = 0xFFE6ECFA;
-    private static final int INSET = 0xFFF6F8FD, INSET_LINE = 0xFFE2E8F6, DIVIDER = 0xFFEDF1FA;
-    private static final int GREEN_BG = 0xFFDCFCE7, GREEN_FG = 0xFF166534;
-    private static final int AMBER_BG = 0xFFFEF3C7, AMBER_FG = 0xFF92400E;
-    private static final int GRAY_BG = 0xFFE6EAF4, GRAY_FG = 0xFF3B4764, RED = 0xFFB42318;
 
     private static boolean dictionaryBusy;
     private static String dictionaryMessage = "";
+    private ThemePalette theme = ThemePalette.LIGHT_INDIGO;
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private ScrollView scroll;
+    private HeightSeekBar heightSlider;
     private TextView modelPill, modelSub, micPill, micSub, imePill, imeSub;
     private TextView swipeStatus, dictBadge, dictCounts, dictionaryStatus;
     private Button modelButton, microphoneButton, imeSettingsButton, imePickButton;
     private Button importButton, exportButton, clearButton;
+    private Button[] themeButtons;
     private final PersonalDictionary.Listener dictionaryListener = this::updateDictionaryViews;
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
@@ -103,7 +107,7 @@ public final class SetupActivity extends Activity {
     }
 
     private TextView heading(LinearLayout parent, String value, int topDp) {
-        TextView v = text(parent, value, 18, true, INK, topDp);
+        TextView v = text(parent, value, 18, true, theme.ink, topDp);
         if (Build.VERSION.SDK_INT >= 28) v.setAccessibilityHeading(true);
         return v;
     }
@@ -129,7 +133,7 @@ public final class SetupActivity extends Activity {
     private LinearLayout card(LinearLayout parent) {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
-        c.setBackground(rounded(CARD, LINE, 1, 20));
+        c.setBackground(rounded(theme.card, theme.line, 1, 20));
         c.setPadding(dp(18), dp(18), dp(18), dp(18));
         parent.addView(c, lp(-1, -2, 14));
         return c;
@@ -138,7 +142,7 @@ public final class SetupActivity extends Activity {
     private LinearLayout inset(LinearLayout parent, int topDp) {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
-        c.setBackground(rounded(INSET, INSET_LINE, 1, 12));
+        c.setBackground(rounded(theme.inset, theme.insetLine, 1, 12));
         c.setPadding(dp(14), dp(12), dp(14), dp(14));
         parent.addView(c, lp(-1, -2, topDp));
         return c;
@@ -154,7 +158,7 @@ public final class SetupActivity extends Activity {
 
     private void divider(LinearLayout parent, int topDp) {
         View v = new View(this);
-        v.setBackgroundColor(DIVIDER);
+        v.setBackgroundColor(theme.divider);
         v.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         parent.addView(v, lp(-1, Math.max(1, dp(1)), topDp));
     }
@@ -164,17 +168,17 @@ public final class SetupActivity extends Activity {
         TextView t = new TextView(this);
         t.setText(title);
         t.setTextSize(16);
-        t.setTextColor(INK);
+        t.setTextColor(theme.ink);
         t.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         r.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
         TextView p = pill();
         r.addView(p, new LinearLayout.LayoutParams(-2, -2));
-        TextView sub = text(parent, "", 14, false, MUTED, 4);
+        TextView sub = text(parent, "", 14, false, theme.muted, 4);
         return new TextView[]{p, sub};
     }
 
     private void styleButton(Button b, int fill, int stroke, int textColor) {
-        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x26364CB4), rounded(fill, stroke, 1, 12), null));
+        b.setBackground(new RippleDrawable(ColorStateList.valueOf(theme.buttonRipple), rounded(fill, stroke, 1, 12), null));
         b.setTextColor(textColor);
     }
 
@@ -202,11 +206,80 @@ public final class SetupActivity extends Activity {
     }
 
     private Button primary(LinearLayout parent, String title, View.OnClickListener click) {
-        return button(parent, title, ACCENT, ACCENT, Color.WHITE, click);
+        return button(parent, title, theme.accent, theme.accent, Color.WHITE, click);
     }
 
     private Button tonal(LinearLayout parent, String title, View.OnClickListener click) {
-        return button(parent, title, TONAL, TONAL, ACCENT, click);
+        return button(parent, title, theme.tonalBg, theme.tonalBg, theme.tonalFg, click);
+    }
+
+    private Switch toggle(LinearLayout parent, String label, boolean checked, CompoundButton.OnCheckedChangeListener listener) {
+        Switch sw = new Switch(this);
+        sw.setText(label);
+        sw.setTextSize(16);
+        sw.setTextColor(theme.ink);
+        sw.setMinHeight(dp(48));
+        int[][] states = {{android.R.attr.state_checked}, {}};
+        sw.setThumbTintList(new ColorStateList(states, new int[]{theme.switchOnThumb, theme.switchOffThumb}));
+        sw.setTrackTintList(new ColorStateList(states, new int[]{theme.switchOnTrack, theme.switchOffTrack}));
+        sw.setChecked(checked);
+        sw.setOnCheckedChangeListener(listener);
+        parent.addView(sw, lp(-1, -2, 6));
+        return sw;
+    }
+
+    @SuppressWarnings("deprecation") // Legacy bar colors and icon flags are needed on older Android.
+    private void configureSystemBars() {
+        Window window = getWindow();
+        if (window == null) return;
+        int drawBars = WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS;
+        window.setFlags(drawBars, drawBars
+            | WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
+            | WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
+        boolean darkNavIcons = !theme.dark && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1;
+        window.setStatusBarColor(theme.page);
+        window.setNavigationBarColor(theme.dark ? theme.page : (darkNavIcons ? theme.page : theme.ink));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            var controller = window.getInsetsController();
+            if (controller != null) {
+                int mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                    | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(theme.dark ? 0 : mask, mask);
+            }
+        } else {
+            View decor = window.getDecorView();
+            int flags = decor.getSystemUiVisibility();
+            int statusFlag = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            int navFlag = View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            flags = theme.dark ? (flags & ~statusFlag) : (flags | statusFlag);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                flags = darkNavIcons ? (flags | navFlag) : (flags & ~navFlag);
+            }
+            decor.setSystemUiVisibility(flags);
+        }
+    }
+
+    private void styleThemeButtons() {
+        if (themeButtons == null) return;
+        int mode = SwipePrefs.themeMode(this);
+        for (int i = 0; i < themeButtons.length; i++) {
+            boolean active = i == mode;
+            styleButton(themeButtons[i],
+                active ? theme.accent : theme.tonalBg,
+                active ? theme.accent : theme.tonalBg,
+                active ? Color.WHITE : theme.tonalFg);
+            themeButtons[i].setSelected(active);
+        }
+    }
+
+    private void selectTheme(int mode) {
+        if (mode == SwipePrefs.themeMode(this)) return;
+        SwipePrefs.themeMode(this, mode);
+        if (SwipePrefs.theme(this) != theme) {
+            recreate();
+        } else {
+            styleThemeButtons();
+        }
     }
 
     private static void enabledLook(Button b, boolean on) {
@@ -236,12 +309,15 @@ public final class SetupActivity extends Activity {
     }
 
     @Override protected void onCreate(Bundle state) {
+        theme = SwipePrefs.theme(this);
+        setTheme(theme.dark ? android.R.style.Theme_Material_NoActionBar
+            : android.R.style.Theme_Material_Light_NoActionBar);
         super.onCreate(state);
         PersonalDictionary.warm(this);
-        ScrollView scroll = new ScrollView(this);
+        scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
-        scroll.setBackgroundColor(PAGE);
+        scroll.setBackgroundColor(theme.page);
         scroll.setOnApplyWindowInsetsListener((v, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
                 var bars = insets.getInsets(WindowInsets.Type.systemBars()
@@ -253,7 +329,6 @@ public final class SetupActivity extends Activity {
             }
             return WindowInsets.CONSUMED;
         });
-        scroll.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(dp(16), dp(20), dp(16), dp(28));
@@ -268,8 +343,18 @@ public final class SetupActivity extends Activity {
         content.setFocusableInTouchMode(true);
         content.requestFocus();
         setContentView(scroll);
+        configureSystemBars();
         scroll.requestApplyInsets();
+        if (state != null && state.containsKey(STATE_SCROLL_Y)) {
+            int savedY = state.getInt(STATE_SCROLL_Y);
+            scroll.post(() -> scroll.scrollTo(0, savedY));
+        }
         PersonalDictionary.addListener(dictionaryListener);
+    }
+
+    @Override protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (scroll != null) outState.putInt(STATE_SCROLL_Y, scroll.getScrollY());
     }
 
     private void buildHero(LinearLayout content) {
@@ -285,26 +370,26 @@ public final class SetupActivity extends Activity {
         TextView title = new TextView(this);
         title.setText(getString(R.string.app_name));
         title.setTextSize(24);
-        title.setTextColor(INK);
+        title.setTextColor(theme.ink);
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         titleRow.addView(title, new LinearLayout.LayoutParams(-2, -2));
         String version = versionName();
         if (!version.isEmpty()) {
             TextView badge = pill();
-            stylePill(badge, "v" + version, GRAY_BG, GRAY_FG);
+            stylePill(badge, "v" + version, theme.grayBg, theme.grayFg);
             LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-2, -2);
             bp.setMarginStart(dp(8));
             titleRow.addView(badge, bp);
         }
-        text(column, "Свайп и офлайн-диктовка на русском и английском", 14, false, MUTED, 4);
+        text(column, "Свайп и офлайн-диктовка на русском и английском", 14, false, theme.muted, 4);
         hero.addView(column, new LinearLayout.LayoutParams(0, -2, 1));
     }
 
     private void buildSetupCard(LinearLayout content) {
         LinearLayout card = card(content);
         heading(card, "Настройка", 0);
-        text(card, "Три шага, чтобы диктовка и свайп заработали.", 14, false, MUTED, 4);
+        text(card, "Три шага, чтобы диктовка и свайп заработали.", 14, false, theme.muted, 4);
 
         TextView[] model = statusRow(card, "1. Модель диктовки", 16);
         modelPill = model[0];
@@ -335,85 +420,43 @@ public final class SetupActivity extends Activity {
     private void buildSwipeCard(LinearLayout content) {
         LinearLayout card = card(content);
         heading(card, "Свайп и проверка", 0);
-        Switch glide = new Switch(this);
-        glide.setText("Набор свайпом");
-        glide.setTextSize(16);
-        glide.setTextColor(INK);
-        glide.setMinHeight(dp(48));
-        int[][] states = {{android.R.attr.state_checked}, {}};
-        ColorStateList thumbTint = new ColorStateList(states, new int[]{ACCENT, 0xFF8A96B8});
-        ColorStateList trackTint = new ColorStateList(states, new int[]{0x66364CB4, 0x558A96B8});
-        glide.setThumbTintList(thumbTint);
-        glide.setTrackTintList(trackTint);
-        glide.setChecked(SwipePrefs.enabled(this));
-        glide.setOnCheckedChangeListener((v, checked) -> SwipePrefs.enabled(this, checked));
-        card.addView(glide, lp(-1, -2, 6));
-        Switch suggestions = new Switch(this);
-        suggestions.setText("Подсказки следующего слова");
-        suggestions.setTextSize(16);
-        suggestions.setTextColor(INK);
-        suggestions.setMinHeight(dp(48));
-        suggestions.setThumbTintList(thumbTint);
-        suggestions.setTrackTintList(trackTint);
-        suggestions.setChecked(SwipePrefs.nextWordSuggestions(this));
-        suggestions.setOnCheckedChangeListener((v, checked) -> SwipePrefs.nextWordSuggestions(this, checked));
-        card.addView(suggestions, lp(-1, -2, 6));
-        Switch wordDelete = new Switch(this);
-        wordDelete.setText("Удерживать ⌫: сначала символы, потом слова");
-        wordDelete.setTextSize(16);
-        wordDelete.setTextColor(INK);
-        wordDelete.setMinHeight(dp(48));
-        wordDelete.setThumbTintList(new ColorStateList(states, new int[]{ACCENT, 0xFF8A96B8}));
-        wordDelete.setTrackTintList(new ColorStateList(states, new int[]{0x66364CB4, 0x558A96B8}));
-        wordDelete.setChecked(SwipePrefs.deleteWords(this));
-        wordDelete.setOnCheckedChangeListener((v, checked) -> SwipePrefs.deleteWords(this, checked));
-        card.addView(wordDelete, lp(-1, -2, 6));
-        text(card, "Выключено: по одному символу до отпускания.", 14, false, MUTED, 4);
-        Switch numbers = new Switch(this);
-        numbers.setText("Ряд цифр над буквами");
-        numbers.setTextSize(16);
-        numbers.setTextColor(INK);
-        numbers.setMinHeight(dp(48));
-        numbers.setThumbTintList(new ColorStateList(states, new int[]{ACCENT, 0xFF8A96B8}));
-        numbers.setTrackTintList(new ColorStateList(states, new int[]{0x66364CB4, 0x558A96B8}));
-        numbers.setChecked(SwipePrefs.numberRow(this));
-        numbers.setOnCheckedChangeListener((v, checked) -> SwipePrefs.numberRow(this, checked));
-        card.addView(numbers, lp(-1, -2, 6));
-        Switch letterSyms = new Switch(this);
-        letterSyms.setText("Символы на буквах (удержание)");
-        letterSyms.setTextSize(16);
-        letterSyms.setTextColor(INK);
-        letterSyms.setMinHeight(dp(48));
-        letterSyms.setThumbTintList(new ColorStateList(states, new int[]{ACCENT, 0xFF8A96B8}));
-        letterSyms.setTrackTintList(new ColorStateList(states, new int[]{0x66364CB4, 0x558A96B8}));
-        letterSyms.setChecked(SwipePrefs.letterSymbols(this));
-        letterSyms.setOnCheckedChangeListener((v, checked) -> SwipePrefs.letterSymbols(this, checked));
-        card.addView(letterSyms, lp(-1, -2, 6));
-        text(card, "Подсказка в углу клавиши. Удержите букву и отпустите или проведите к нужному знаку.", 14, false, MUTED, 4);
-        SeekBar height = new SeekBar(this);
+        toggle(card, "Набор свайпом", SwipePrefs.enabled(this),
+            (v, checked) -> SwipePrefs.enabled(this, checked));
+        toggle(card, "Подсказки следующего слова", SwipePrefs.nextWordSuggestions(this),
+            (v, checked) -> SwipePrefs.nextWordSuggestions(this, checked));
+        toggle(card, "Удерживать ⌫: сначала символы, потом слова", SwipePrefs.deleteWords(this),
+            (v, checked) -> SwipePrefs.deleteWords(this, checked));
+        text(card, "Выключено: по одному символу до отпускания.", 14, false, theme.muted, 4);
+        toggle(card, "Ряд цифр над буквами", SwipePrefs.numberRow(this),
+            (v, checked) -> SwipePrefs.numberRow(this, checked));
+        toggle(card, "Символы на буквах (удержание)", SwipePrefs.letterSymbols(this),
+            (v, checked) -> SwipePrefs.letterSymbols(this, checked));
+        text(card, "Подсказка в углу клавиши. Удержите букву и отпустите или проведите к нужному знаку.", 14, false, theme.muted, 4);
+        text(card, "Тема оформления", 16, true, theme.ink, 12);
+        LinearLayout themeRowTop = row(card, 8);
+        LinearLayout themeRowBottom = row(card, 8);
+        themeButtons = new Button[]{
+            tonal(themeRowTop, "Системная", v -> selectTheme(ThemePalette.SYSTEM)),
+            tonal(themeRowTop, "Светлая", v -> selectTheme(ThemePalette.LIGHT)),
+            tonal(themeRowBottom, "Тёмная", v -> selectTheme(ThemePalette.DARK)),
+            tonal(themeRowBottom, "AMOLED", v -> selectTheme(ThemePalette.AMOLED))
+        };
+        for (Button b : themeButtons) b.setSingleLine(true);
+        styleThemeButtons();
+        HeightSeekBar height = new HeightSeekBar();
+        heightSlider = height;
         height.setId(View.generateViewId());
         height.setMin(SwipePrefs.MIN_KEY_HEIGHT_DP);
         height.setMax(SwipePrefs.MAX_KEY_HEIGHT_DP);
         height.setProgress(SwipePrefs.keyboardHeightDp(this));
         height.setMinimumHeight(dp(48));
-        ColorStateList heightTint = ColorStateList.valueOf(ACCENT);
-        height.setThumbTintList(heightTint);
-        height.setProgressTintList(heightTint);
-        text(card, "Высота клавиатуры", 16, true, INK, 12).setLabelFor(height.getId());
+        height.setThumbTintList(ColorStateList.valueOf(theme.switchOnThumb));
+        height.setProgressTintList(ColorStateList.valueOf(theme.accent));
+        height.setProgressBackgroundTintList(ColorStateList.valueOf(theme.switchOffTrack));
+        text(card, "Высота клавиатуры", 16, true, theme.ink, 12).setLabelFor(height.getId());
         card.addView(height, lp(-1, -2, 0));
-        height.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            private boolean dragging;
-            @Override public void onStartTrackingTouch(SeekBar bar) { dragging = true; }
-            @Override public void onStopTrackingTouch(SeekBar bar) {
-                dragging = false;
-                SwipePrefs.keyboardHeightDp(SetupActivity.this, bar.getProgress());
-            }
-            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
-                // Rebuild the keyboard once per drag; keyboard and accessibility steps apply right away.
-                if (fromUser && !dragging) SwipePrefs.keyboardHeightDp(SetupActivity.this, progress);
-            }
-        });
-        text(card, "Выберите ГигаКлавиатуру, коснитесь поля ниже и проведите по буквам «п-р-и-в-е-т» одним движением. Когда отпустите палец, появится слово.", 14, false, MUTED, 8);
+        text(card, "Двойное касание вернёт стандартную высоту.", 14, false, theme.muted, 0);
+        text(card, "Выберите ГигаКлавиатуру, коснитесь поля ниже и проведите по буквам «п-р-и-в-е-т» одним движением. Когда отпустите палец, появится слово.", 14, false, theme.muted, 8);
 
         EditText scratch = new EditText(this);
         scratch.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
@@ -423,19 +466,129 @@ public final class SetupActivity extends Activity {
         // Demo text is discarded when Activity is destroyed, not saved in a Bundle.
         scratch.setSaveEnabled(false);
         scratch.setHint("Проверка свайпа и диктовки");
-        scratch.setHintTextColor(0xFF6B7794);
-        scratch.setTextColor(INK);
+        scratch.setHintTextColor(theme.inputHint);
+        scratch.setTextColor(theme.ink);
         scratch.setTextSize(16);
         scratch.setMinHeight(dp(52));
         scratch.setPadding(dp(14), dp(12), dp(14), dp(12));
         StateListDrawable background = new StateListDrawable();
-        background.addState(new int[]{android.R.attr.state_focused}, rounded(CARD, ACCENT, 2, 12));
-        background.addState(new int[]{}, rounded(CARD, 0xFF7683A6, 1, 12));
+        background.addState(new int[]{android.R.attr.state_focused}, rounded(theme.inputBg, theme.accent, 2, 12));
+        background.addState(new int[]{}, rounded(theme.inputBg, theme.inputStroke, 1, 12));
         scratch.setBackground(background);
         card.addView(scratch, lp(-1, -2, 12));
 
-        swipeStatus = text(card, "", 14, false, MUTED, 10);
+        swipeStatus = text(card, "", 14, false, theme.muted, 10);
         swipeStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    }
+
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        boolean handled = super.dispatchTouchEvent(event);
+        // Another view can receive an intervening tap or a split-off pointer.
+        if (heightSlider != null && (event.getPointerCount() > 1
+                || (event.getActionMasked() == MotionEvent.ACTION_DOWN && !heightSlider.tapping))) {
+            heightSlider.cancelTap();
+        }
+        return handled;
+    }
+
+    private final class HeightSeekBar extends SeekBar implements SeekBar.OnSeekBarChangeListener {
+        private final int touchSlop, doubleTapSlop;
+        private boolean tapping, dragging, resetting;
+        private float downX, downY, firstTapX, firstTapY;
+        private long firstTapUpAt = -1;
+
+        HeightSeekBar() {
+            super(SetupActivity.this);
+            ViewConfiguration config = ViewConfiguration.get(getContext());
+            touchSlop = config.getScaledTouchSlop();
+            doubleTapSlop = config.getScaledDoubleTapSlop();
+            setOnSeekBarChangeListener(this);
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent event) {
+            boolean reset = completesDoubleTap(event);
+            resetting = reset;
+            boolean handled = super.onTouchEvent(event);
+            resetting = false;
+            if (!handled) {
+                cancelTap();
+            } else if (reset) {
+                setProgress(SwipePrefs.NORMAL_KEY_HEIGHT_DP);
+                saveHeight();
+            }
+            return handled;
+        }
+
+        private boolean completesDoubleTap(MotionEvent event) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = event.getX();
+                    downY = event.getY();
+                    tapping = true;
+                    if (firstTapUpAt >= 0
+                            && (event.getEventTime() - firstTapUpAt > ViewConfiguration.getDoubleTapTimeout()
+                            || outsideSlop(downX - firstTapX, downY - firstTapY, doubleTapSlop))) {
+                        firstTapUpAt = -1;
+                    }
+                    return false;
+                case MotionEvent.ACTION_MOVE:
+                    if (tapping && movedPastSlop(event)) cancelTap();
+                    return false;
+                case MotionEvent.ACTION_UP:
+                    if (!tapping || (event.getFlags() & MotionEvent.FLAG_CANCELED) != 0
+                            || event.getEventTime() - event.getDownTime() >= ViewConfiguration.getLongPressTimeout()
+                            || movedPastSlop(event)) {
+                        cancelTap();
+                        return false;
+                    }
+                    tapping = false;
+                    if (firstTapUpAt >= 0) {
+                        firstTapUpAt = -1;
+                        return true;
+                    }
+                    firstTapUpAt = event.getEventTime();
+                    firstTapX = downX;
+                    firstTapY = downY;
+                    return false;
+                default: // Additional pointers or cancellation.
+                    cancelTap();
+                    return false;
+            }
+        }
+
+        private void cancelTap() {
+            tapping = false;
+            firstTapUpAt = -1;
+        }
+
+        private boolean movedPastSlop(MotionEvent event) {
+            if (outsideSlop(event.getX() - downX, event.getY() - downY, touchSlop)) return true;
+            for (int i = 0; i < event.getHistorySize(); i++) {
+                if (outsideSlop(event.getHistoricalX(i) - downX, event.getHistoricalY(i) - downY, touchSlop)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private boolean outsideSlop(float dx, float dy, int slop) {
+            return dx * dx + dy * dy > slop * slop;
+        }
+
+        private void saveHeight() {
+            SwipePrefs.keyboardHeightDp(SetupActivity.this, getProgress());
+        }
+
+        @Override public void onStartTrackingTouch(SeekBar bar) { dragging = true; }
+        @Override public void onStopTrackingTouch(SeekBar bar) {
+            dragging = false;
+            // The native second release seeks before the thumb is reset.
+            if (!resetting) saveHeight();
+        }
+        @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+            // Rebuild the keyboard once per drag; keyboard and accessibility steps apply right away.
+            if (fromUser && !dragging && !resetting) saveHeight();
+        }
     }
 
     private void buildDictionaryCard(LinearLayout content) {
@@ -444,40 +597,40 @@ public final class SetupActivity extends Activity {
         TextView title = new TextView(this);
         title.setText("Словари");
         title.setTextSize(18);
-        title.setTextColor(INK);
+        title.setTextColor(theme.ink);
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         head.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         dictBadge = pill();
         head.addView(dictBadge, new LinearLayout.LayoutParams(-2, -2));
-        text(card, "Свайп ищет слова в двух словарях: встроенном и личном. Оба работают без интернета, ничего не отправляют и не меняют раскладку.", 14, false, MUTED, 6);
+        text(card, "Свайп ищет слова в двух словарях: встроенном и личном. Оба работают без интернета, ничего не отправляют и не меняют раскладку.", 14, false, theme.muted, 6);
 
         LinearLayout builtIn = inset(card, 14);
-        text(builtIn, "Встроенный · около 434\u00A0000 слов", 15, true, INK, 0);
-        text(builtIn, "Около 299\u00A0000 русских и 134\u00A0000 английских словоформ входят в приложение вместе с частотой. Частые слова выигрывают, когда жест подходит к нескольким. Редкие формы почти не мешают: они срабатывают только при точном жесте.", 14, false, MUTED, 6);
+        text(builtIn, "Встроенный · около 434\u00A0000 слов", 15, true, theme.ink, 0);
+        text(builtIn, "Около 299\u00A0000 русских и 134\u00A0000 английских словоформ входят в приложение вместе с частотой. Частые слова выигрывают, когда жест подходит к нескольким. Редкие формы почти не мешают: они срабатывают только при точном жесте.", 14, false, theme.muted, 6);
 
         LinearLayout personal = inset(card, 12);
-        text(personal, "Личный · до " + count(WordLexicon.CAP) + " слов на язык", 15, true, INK, 0);
-        text(personal, "Сюда попадают слова, которые вы сохранили кнопкой «+ слово» или импортировали из файла. У них повышенный приоритет в свайпе. Русские и английские слова хранятся на телефоне отдельно и остаются после обновления приложения. В полях паролей и в приватных полях других приложений слова не предлагаются.", 14, false, MUTED, 6);
-        dictCounts = text(personal, "", 14, true, ACCENT, 8);
+        text(personal, "Личный · до " + count(WordLexicon.CAP) + " слов на язык", 15, true, theme.ink, 0);
+        text(personal, "Сюда попадают слова, которые вы сохранили кнопкой «+ слово» или импортировали из файла. У них повышенный приоритет в свайпе. Русские и английские слова хранятся на телефоне отдельно и остаются после обновления приложения. В полях паролей и в приватных полях других приложений слова не предлагаются.", 14, false, theme.muted, 6);
+        dictCounts = text(personal, "", 14, true, theme.tonalFg, 8);
 
         divider(card, 18);
-        text(card, "Резервная копия и импорт", 16, true, INK, 14);
-        text(card, "Нужен файл .txt в UTF-8 с первой и последней строкой как в примере. В каждой строке: ru или en, Tab (табуляция), слово. По желанию добавьте ещё Tab и вес слова, число от 1 до " + count(WordLexicon.MAX_WEIGHT) + ". Без веса слову дают " + count(WordLexicon.MANUAL_WEIGHT) + ". Импорт добавляет слова и не удаляет сохранённые. Если слово уже есть, остаётся больший вес.", 14, false, MUTED, 4);
+        text(card, "Резервная копия и импорт", 16, true, theme.ink, 14);
+        text(card, "Нужен файл .txt в UTF-8 с первой и последней строкой как в примере. В каждой строке: ru или en, Tab (табуляция), слово. По желанию добавьте ещё Tab и вес слова, число от 1 до " + count(WordLexicon.MAX_WEIGHT) + ". Без веса слову дают " + count(WordLexicon.MANUAL_WEIGHT) + ". Импорт добавляет слова и не удаляет сохранённые. Если слово уже есть, остаётся больший вес.", 14, false, theme.muted, 4);
         TextView example = text(card, DictionaryBackup.HEADER + "\nru\tёлочка\nru\tнейросеть\t25000\nen\tkeyboard\n" + DictionaryBackup.END,
-            13, false, INK, 10);
+            13, false, theme.ink, 10);
         example.setTypeface(Typeface.MONOSPACE);
-        example.setBackground(rounded(INSET, INSET_LINE, 1, 12));
+        example.setBackground(rounded(theme.inset, theme.insetLine, 1, 12));
         example.setPadding(dp(14), dp(12), dp(14), dp(12));
         example.setTextIsSelectable(true);
 
         LinearLayout actions = row(card, 4);
         importButton = tonal(actions, "Импортировать", v -> pickDictionaryFile(IMPORT_DICTIONARY));
         exportButton = tonal(actions, "Экспортировать", v -> pickDictionaryFile(EXPORT_DICTIONARY));
-        clearButton = button(card, "Очистить личный словарь", CARD, RED, RED, v -> confirmDictionaryClear());
+        clearButton = button(card, "Очистить личный словарь", theme.card, theme.danger, theme.danger, v -> confirmDictionaryClear());
 
-        dictionaryStatus = text(card, dictionaryMessage, 14, false, INK, 12);
-        dictionaryStatus.setBackground(rounded(TONAL, TONAL, 0, 12));
+        dictionaryStatus = text(card, dictionaryMessage, 14, false, theme.ink, 12);
+        dictionaryStatus.setBackground(rounded(theme.tonalBg, theme.tonalBg, 0, 12));
         dictionaryStatus.setPadding(dp(14), dp(10), dp(14), dp(10));
         dictionaryStatus.setVisibility(dictionaryMessage.isEmpty() ? View.GONE : View.VISIBLE);
         dictionaryStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -497,8 +650,8 @@ public final class SetupActivity extends Activity {
     }
 
     private void guideRow(LinearLayout card, String title, String body, int topDp) {
-        text(card, title, 15, true, INK, topDp);
-        text(card, body, 14, false, MUTED, 4);
+        text(card, title, 15, true, theme.ink, topDp);
+        text(card, body, 14, false, theme.muted, 4);
     }
 
     private void refreshStatus() {
@@ -506,13 +659,13 @@ public final class SetupActivity extends Activity {
         boolean permission = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
 
         if (modelReady) {
-            stylePill(modelPill, "Готова", GREEN_BG, GREEN_FG);
+            stylePill(modelPill, "Готова", theme.greenBg, theme.greenFg);
             set(modelSub, "GigaAM v4 загружена. Диктовка работает без интернета.");
         } else if (ModelStore.busy) {
-            stylePill(modelPill, "Загрузка", AMBER_BG, AMBER_FG);
+            stylePill(modelPill, "Загрузка", theme.amberBg, theme.amberFg);
             set(modelSub, ModelStore.status);
         } else {
-            stylePill(modelPill, "Не скачана", AMBER_BG, AMBER_FG);
+            stylePill(modelPill, "Не скачана", theme.amberBg, theme.amberFg);
             set(modelSub, ModelStore.status.isEmpty()
                 ? "Нужна один раз, около 242 МБ. Дальше диктовка работает офлайн."
                 : ModelStore.status);
@@ -521,32 +674,32 @@ public final class SetupActivity extends Activity {
         enabledLook(modelButton, !ModelStore.busy && !modelReady);
 
         if (permission) {
-            stylePill(micPill, "Разрешён", GREEN_BG, GREEN_FG);
+            stylePill(micPill, "Разрешён", theme.greenBg, theme.greenFg);
             set(micSub, "Микрофон включается только по нажатию на клавишу.");
         } else {
-            stylePill(micPill, "Нужен доступ", AMBER_BG, AMBER_FG);
+            stylePill(micPill, "Нужен доступ", theme.amberBg, theme.amberFg);
             set(micSub, "Запись начинается только после нажатия на микрофон на клавиатуре.");
         }
         microphoneButton.setVisibility(permission ? View.GONE : View.VISIBLE);
 
         int keyboard = keyboardState();
         if (keyboard == 2) {
-            stylePill(imePill, "Активна", GREEN_BG, GREEN_FG);
+            stylePill(imePill, "Активна", theme.greenBg, theme.greenFg);
             set(imeSub, "ГигаКлавиатура сейчас основная.");
-            styleButton(imeSettingsButton, TONAL, TONAL, ACCENT);
-            styleButton(imePickButton, TONAL, TONAL, ACCENT);
+            styleButton(imeSettingsButton, theme.tonalBg, theme.tonalBg, theme.tonalFg);
+            styleButton(imePickButton, theme.tonalBg, theme.tonalBg, theme.tonalFg);
             imeSettingsButton.setVisibility(View.GONE);
         } else if (keyboard == 1) {
-            stylePill(imePill, "Не выбрана", AMBER_BG, AMBER_FG);
+            stylePill(imePill, "Не выбрана", theme.amberBg, theme.amberFg);
             set(imeSub, "Клавиатура включена, но сейчас используется другая.");
-            styleButton(imePickButton, ACCENT, ACCENT, Color.WHITE);
-            styleButton(imeSettingsButton, TONAL, TONAL, ACCENT);
+            styleButton(imePickButton, theme.accent, theme.accent, Color.WHITE);
+            styleButton(imeSettingsButton, theme.tonalBg, theme.tonalBg, theme.tonalFg);
             imeSettingsButton.setVisibility(View.VISIBLE);
         } else {
-            stylePill(imePill, "Выключена", AMBER_BG, AMBER_FG);
+            stylePill(imePill, "Выключена", theme.amberBg, theme.amberFg);
             set(imeSub, "Включите ГигаКлавиатуру в настройках Android, затем выберите её.");
-            styleButton(imeSettingsButton, ACCENT, ACCENT, Color.WHITE);
-            styleButton(imePickButton, TONAL, TONAL, ACCENT);
+            styleButton(imeSettingsButton, theme.accent, theme.accent, Color.WHITE);
+            styleButton(imePickButton, theme.tonalBg, theme.tonalBg, theme.tonalFg);
             imeSettingsButton.setVisibility(View.VISIBLE);
         }
 
@@ -569,13 +722,13 @@ public final class SetupActivity extends Activity {
         boolean loaded = ru != null && en != null;
         int r = loaded ? ru.size() : 0, e = loaded ? en.size() : 0;
         if (!loaded) {
-            stylePill(dictBadge, "Загрузка", GRAY_BG, GRAY_FG);
+            stylePill(dictBadge, "Загрузка", theme.grayBg, theme.grayFg);
             set(dictCounts, "Загружаю личный словарь…");
         } else if (r + e == 0) {
-            stylePill(dictBadge, "Личных нет", GRAY_BG, GRAY_FG);
+            stylePill(dictBadge, "Личных нет", theme.grayBg, theme.grayFg);
             set(dictCounts, "Пока пусто. Нажмите «+ слово» над клавишами или импортируйте файл.");
         } else {
-            stylePill(dictBadge, "Личных: " + count(r + e), GREEN_BG, GREEN_FG);
+            stylePill(dictBadge, "Личных: " + count(r + e), theme.greenBg, theme.greenFg);
             set(dictCounts, "Сейчас: русских " + count(r) + ", английских " + count(e) + ".");
         }
         enabledLook(importButton, !dictionaryBusy);
@@ -676,7 +829,16 @@ public final class SetupActivity extends Activity {
             .show();
     }
 
-    @Override protected void onResume() { super.onResume(); ui.removeCallbacks(refresh); refresh.run(); }
+    @Override protected void onResume() {
+        super.onResume();
+        if (SwipePrefs.theme(this) != theme) {
+            recreate();
+            return;
+        }
+        styleThemeButtons();
+        ui.removeCallbacks(refresh);
+        refresh.run();
+    }
     @Override protected void onPause() { ui.removeCallbacks(refresh); super.onPause(); }
     @Override protected void onDestroy() {
         PersonalDictionary.removeListener(dictionaryListener);

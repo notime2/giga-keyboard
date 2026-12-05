@@ -6,8 +6,8 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Canvas;
-import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.text.TextUtils;
@@ -24,6 +24,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.InputType;
+import android.view.ContextThemeWrapper;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
@@ -56,13 +57,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.Executors;
 
 public final class GigaKeyboard extends InputMethodService {
-    private static final int BG = Color.rgb(231,235,247), INK = Color.rgb(24,34,60);
-    private static final int WHITE = Color.WHITE, ACCENT = Color.rgb(54,76,180);
-    private static final int SECONDARY = Color.rgb(207,216,240);
+    private ThemePalette theme = ThemePalette.LIGHT_INDIGO;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
     private ScheduledFuture<?> idleRelease;
     private LinearLayout root,candidateBar;
+    private GradientDrawable stripBg;
     private static final int CHIP_HEIGHT=28;
     private final AtomicReferenceArray<Lexicon> builtIn=new AtomicReferenceArray<>(2);
     private final boolean[] reading=new boolean[2];
@@ -143,7 +143,7 @@ public final class GigaKeyboard extends InputMethodService {
     private boolean russian = true, shift, symbols, decoding, destroyed;
     private boolean deleteWords, numberRow, letterSymbols;
     private static final int KEY_HEIGHT = SwipePrefs.NORMAL_KEY_HEIGHT_DP, DIGIT_HEIGHT = 40, KEY_MARGIN = 2;
-    private float keyH;
+    private float keyH, keyTextScale;
     private Session active;
     private String pendingDictation;
     private long pendingSince;
@@ -152,6 +152,10 @@ public final class GigaKeyboard extends InputMethodService {
 
     private final SharedPreferences.OnSharedPreferenceChangeListener swipePrefListener = (prefs, key) -> {
         if (destroyed) return;
+        if (SwipePrefs.THEME_MODE.equals(key)) {
+            applyTheme();
+            return;
+        }
         if (SwipePrefs.NEXT_WORD_SUGGESTIONS.equals(key)) {
             nextWordsEnabled=SwipePrefs.nextWordSuggestions(this);
             if(nextWordsEnabled && canOffer(getCurrentInputEditorInfo())) warmNextWords();
@@ -179,6 +183,7 @@ public final class GigaKeyboard extends InputMethodService {
             setTheme(R.style.GigaImeTheme);
         }
         super.onCreate();
+        theme = SwipePrefs.theme(this);
         configureNavigationBar();
         SwipeStatus.debug=(getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0;
         nextWordsEnabled=SwipePrefs.nextWordSuggestions(this);
@@ -193,22 +198,62 @@ public final class GigaKeyboard extends InputMethodService {
 
     @SuppressWarnings("deprecation") // Legacy bar colors and icon flags are needed on older Android.
     private void configureNavigationBar() {
-        Window window = getWindow().getWindow();
+        Window window = getWindow() == null ? null : getWindow().getWindow();
+        if (window == null) return;
         int drawBars = WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS;
         window.setFlags(drawBars, drawBars | WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
 
         // Android 8 forces light navigation icons over the IME.
-        boolean darkIcons = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P;
-        window.setNavigationBarColor(darkIcons ? BG : INK);
+        boolean darkIcons = !theme.dark && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P;
+        window.setNavigationBarColor(theme.dark ? theme.kbBg : (darkIcons ? theme.kbBg : theme.kbInk));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            int lightBar = android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-            window.getInsetsController().setSystemBarsAppearance(lightBar, lightBar);
+            var controller = window.getInsetsController();
+            if (controller != null) {
+                int lightBar = android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(darkIcons ? lightBar : 0, lightBar);
+            }
         } else {
             View decor = window.getDecorView();
             int flags = decor.getSystemUiVisibility();
             int lightBar = View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
             decor.setSystemUiVisibility(darkIcons ? flags | lightBar : flags & ~lightBar);
         }
+    }
+
+    private void styleAbortButton() {
+        if (abortDictation == null) return;
+        abortDictation.setTextColor(theme.kbInk);
+        GradientDrawable abortBg = new GradientDrawable();
+        abortBg.setColor(theme.kbAbortBg); abortBg.setCornerRadius(dp(8));
+        abortDictation.setBackground(new RippleDrawable(ColorStateList.valueOf(theme.kbRipple), abortBg, null));
+    }
+
+    private void applyTheme() {
+        ThemePalette next = SwipePrefs.theme(this);
+        if (next == theme) return;
+        theme = next;
+        configureNavigationBar();
+        if (root == null) return;
+        root.setBackgroundColor(theme.kbBg);
+        if (stripBg != null) stripBg.setColor(theme.kbStrip);
+        styleAbortButton();
+        if (indicator != null) indicator.setTheme(theme);
+        if (letters != null) {
+            letters.setTheme(theme);
+            drawKeys();
+        }
+        if (currentChoices != null) showChoices(currentChoices);
+        else if (offer != null) renderOffer();
+        else if (undo != null) showUndo(undo.connection, undo.editor, undo.inserted, undo.expectedEnd);
+        else {
+            clearStrip();
+            requestStripRefresh();
+        }
+    }
+
+    @Override public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        applyTheme();
     }
 
     private static final class Session {
@@ -225,11 +270,11 @@ public final class GigaKeyboard extends InputMethodService {
         return l;
     }
     private TextView button(LinearLayout row, String title, String description, float weight,
-                            float height, int background, int color, int sp, Runnable action) {
+                            float height, int background, int color, float sp, Runnable action) {
         return key(new TextView(this), row, title, description, weight, height, background, color, sp, action);
     }
     private <T extends View> T key(T b, LinearLayout row, String title, String description,
-            float weight, float height, int background, int color, int sp, Runnable action) {
+            float weight, float height, int background, int color, float sp, Runnable action) {
         if(b instanceof TextView) {
             TextView tv=(TextView)b;
             tv.setText(title); tv.setTextColor(color); tv.setTextSize(sp);
@@ -239,7 +284,7 @@ public final class GigaKeyboard extends InputMethodService {
         if (description != null) b.setContentDescription(description);
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(background); shape.setCornerRadius(dp(8));
-        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x273C52CA), shape, null));
+        b.setBackground(new RippleDrawable(ColorStateList.valueOf(theme.kbRipple), shape, null));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(height), weight);
         int margin = dp(KEY_MARGIN);
         lp.setMargins(margin, margin, margin, margin);
@@ -248,27 +293,27 @@ public final class GigaKeyboard extends InputMethodService {
     }
 
     @Override public View onCreateInputView() {
+        theme = SwipePrefs.theme(this);
+        configureNavigationBar();
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setClipChildren(false); root.setClipToPadding(false);
         root.setFitsSystemWindows(true);
-        root.setBackgroundColor(BG);
+        root.setBackgroundColor(theme.kbBg);
         FrameLayout strip=new FrameLayout(this);
-        GradientDrawable tint=new GradientDrawable();
-        tint.setColor(0xFFE0E6F6); tint.setCornerRadius(dp(8)); strip.setBackground(tint);
+        stripBg=new GradientDrawable();
+        stripBg.setColor(theme.kbStrip); stripBg.setCornerRadius(dp(8)); strip.setBackground(stripBg);
         root.addView(strip,new LinearLayout.LayoutParams(-1,dp(CHIP_HEIGHT+4)));
         candidateBar=row();
         strip.addView(candidateBar,new FrameLayout.LayoutParams(-1,-1));
-        indicator=new VoiceIndicator(this);
+        indicator=new VoiceIndicator(this, theme);
         strip.addView(indicator,new FrameLayout.LayoutParams(-1,-1));
         abortDictation=new TextView(this);
-        abortDictation.setText("✕"); abortDictation.setTextColor(INK); abortDictation.setTextSize(15);
+        abortDictation.setText("✕"); abortDictation.setTextSize(15);
         abortDictation.setGravity(Gravity.CENTER);
         abortDictation.setContentDescription("Прервать диктовку");
         abortDictation.setClickable(true); abortDictation.setFocusable(true);
-        GradientDrawable abortBg=new GradientDrawable();
-        abortBg.setColor(0xFFF2F5FC); abortBg.setCornerRadius(dp(8));
-        abortDictation.setBackground(new RippleDrawable(ColorStateList.valueOf(0x273C52CA),abortBg,null));
+        styleAbortButton();
         FrameLayout.LayoutParams abortLp=new FrameLayout.LayoutParams(dp(CHIP_HEIGHT),dp(CHIP_HEIGHT),Gravity.RIGHT|Gravity.CENTER_VERTICAL);
         abortLp.rightMargin=dp(4);
         strip.addView(abortDictation,abortLp);
@@ -278,7 +323,7 @@ public final class GigaKeyboard extends InputMethodService {
         deleteWords = SwipePrefs.deleteWords(this);
         numberRow = SwipePrefs.numberRow(this);
         letterSymbols = SwipePrefs.letterSymbols(this);
-        letters = new SwipeBoard(this, new SwipeBoard.Listener() {
+        letters = new SwipeBoard(this, theme, new SwipeBoard.Listener() {
             @Override public void onSwipe(List<SwipeDecoder.Point> trace, Map<Character,SwipeDecoder.Point> centers) {
                 commitSwipe(trace, centers);
             }
@@ -333,6 +378,7 @@ public final class GigaKeyboard extends InputMethodService {
         }
         float digitHeight = DIGIT_HEIGHT + offset;
         keyH = KEY_HEIGHT + offset;
+        keyTextScale = Math.max(1f, keyH / KEY_HEIGHT);
         // Spread the digit row (including its margins) over the four symbol rows.
         if (symbols && numberRow) keyH += (digitHeight + 2 * KEY_MARGIN) / 4;
         if (symbols) {
@@ -340,15 +386,15 @@ public final class GigaKeyboard extends InputMethodService {
             charRow(rows[0]); charRow(rows[1]);
             LinearLayout r=row(); letters.addView(r);
             button(r, symbolPage==1 ? "=\\<" : "123", symbolPage==1 ? "Дополнительные символы" : "Назад к цифрам",
-                1.45f,keyH,SECONDARY,INK,14,() -> { edited(); symbolPage=symbolPage==1 ? 2 : 1; drawKeys(); });
+                1.45f,keyH,theme.kbKeySecondary,theme.kbInk,14 * keyTextScale,() -> { edited(); symbolPage=symbolPage==1 ? 2 : 1; drawKeys(); });
             addChars(r,rows[2],1);
-            letters.holdDelete(button(r,"⌫","Удалить",1.4f,keyH,SECONDARY,INK,18,this::backspace));
+            letters.holdDelete(button(r,"⌫","Удалить",1.4f,keyH,theme.kbKeySecondary,theme.kbInk,18,this::backspace));
         } else {
             if(numberRow) {
                 LinearLayout nr=row(); letters.addView(nr);
                 for(char d : "1234567890".toCharArray()) {
                     String digit = String.valueOf(d);
-                    button(nr, digit, null, 1, digitHeight, WHITE, INK, 20, () -> insert(digit));
+                    button(nr, digit, null, 1, digitHeight, theme.kbKeyPrimary, theme.kbInk, 20 * keyTextScale, () -> insert(digit));
                 }
             }
             charRow(russian ? "йцукенгшщзхъ" : "qwertyuiop");
@@ -356,25 +402,25 @@ public final class GigaKeyboard extends InputMethodService {
             LinearLayout r = row(); letters.addView(r);
             button(r, shiftLatch.locked() ? "⇪" : shift ? "⬆" : "⇧",
                 shiftLatch.locked() ? "Caps Lock включён. Дважды нажмите для выключения" : "Shift. Дважды нажмите для Caps Lock",
-                1.3f, keyH, shift ? ACCENT : SECONDARY, shift ? WHITE : INK, 18, this::tapShift);
+                1.3f, keyH, shift ? theme.kbAccent : theme.kbKeySecondary, shift ? theme.kbOnAccent : theme.kbInk, 18, this::tapShift);
             addChars(r, russian ? "ячсмитьбю" : "zxcvbnm", 1);
-            letters.holdDelete(button(r, "⌫", "Удалить", 1.3f, keyH, SECONDARY, INK, 18, this::backspace));
+            letters.holdDelete(button(r, "⌫", "Удалить", 1.3f, keyH, theme.kbKeySecondary, theme.kbInk, 18, this::backspace));
         }
         LinearLayout bottom = row(); letters.addView(bottom);
-        TextView switchPage=button(bottom, symbols ? "АБВ" : "123", "Буквы или цифры и символы", 1.2f, keyH, SECONDARY, INK, 15,
+        TextView switchPage=button(bottom, symbols ? "АБВ" : "123", "Буквы или цифры и символы", 1.2f, keyH, theme.kbKeySecondary, theme.kbInk, 15 * keyTextScale,
             () -> { edited(); symbols = !symbols; symbolPage = 1; drawKeys(); });
         if(!symbols) letters.holdSymbols(switchPage);
-        TextView language = button(bottom, russian ? "RU" : "EN", "Переключить русский и английский", 1, keyH, SECONDARY, INK, 15,
+        TextView language = button(bottom, russian ? "RU" : "EN", "Переключить русский и английский", 1, keyH, theme.kbKeySecondary, theme.kbInk, 15 * keyTextScale,
             () -> { edited(); russian = !russian; symbols = false; symbolPage = 1;
                 if(canOffer(getCurrentInputEditorInfo())) warmLexicon(russian);
                 updateCaps(); drawKeys(); });
         language.setOnLongClickListener(v -> {
             getSystemService(InputMethodManager.class).showInputMethodPicker(); return true;
         });
-        TextView comma=button(bottom, ",", null, .8f, keyH, WHITE, INK, 19, () -> insert(","));
+        TextView comma=button(bottom, ",", null, .8f, keyH, theme.kbKeyPrimary, theme.kbInk, 19 * keyTextScale, () -> insert(","));
         if(quickSymbols) letters.quickSymbol(comma,",");
-        letters.holdSpace(button(bottom, "", "Пробел", 3.3f, keyH, WHITE, INK, 14, this::space));
-        mic = key(new MicKey(this), bottom, "", "Начать диктовку", 1.08f, keyH, WHITE, INK, 14, this::toggleMic);
+        letters.holdSpace(button(bottom, "", "Пробел", 3.3f, keyH, theme.kbKeyPrimary, theme.kbInk, 14, this::space));
+        mic = key(new MicKey(this, theme), bottom, "", "Начать диктовку", 1.08f, keyH, theme.kbKeyPrimary, theme.kbInk, 14, this::toggleMic);
         mic.setOnTouchListener((v, event) -> {
             int a = event.getActionMasked();
             if (a == MotionEvent.ACTION_DOWN) {
@@ -388,9 +434,9 @@ public final class GigaKeyboard extends InputMethodService {
             }
             return true;
         });
-        TextView period=button(bottom, ".", null, .8f, keyH, WHITE, INK, 19, () -> insert("."));
+        TextView period=button(bottom, ".", null, .8f, keyH, theme.kbKeyPrimary, theme.kbInk, 19 * keyTextScale, () -> insert("."));
         if(quickSymbols) letters.quickSymbol(period,".");
-        button(bottom, "↵", "Ввод", 1.15f, keyH, SECONDARY, INK, 19, this::enter);
+        button(bottom, "↵", "Ввод", 1.15f, keyH, theme.kbKeySecondary, theme.kbInk, 19, this::enter);
         renderStatus();
     }
 
@@ -417,27 +463,29 @@ public final class GigaKeyboard extends InputMethodService {
                 }
                 FrameLayout wrap = new FrameLayout(this);
                 TextView letter = new TextView(this);
-                letter.setText(key); letter.setTextColor(INK); letter.setTextSize(20);
+                letter.setText(key); letter.setTextColor(theme.kbInk); letter.setTextSize(20 * keyTextScale);
                 letter.setGravity(Gravity.CENTER); letter.setSingleLine();
                 letter.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
                 wrap.addView(letter, new FrameLayout.LayoutParams(-1, -1));
                 String hint = LetterSymbols.hint(lower.charAt(0), russian, numberRow, letterSymbols);
                 if (hint != null) {
                     TextView h = new TextView(this);
-                    h.setText(hint); h.setTextColor(0xFF7A849E); h.setTextSize(9);
+                    h.setText(hint); h.setTextColor(theme.kbHint); h.setTextSize(9 * keyTextScale);
                     h.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
                     FrameLayout.LayoutParams hp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.RIGHT);
                     hp.topMargin = dp(2); hp.rightMargin = dp(3);
                     wrap.addView(h, hp);
                 }
-                FrameLayout v = key(wrap, r, key, desc, weight, keyH, WHITE, INK, 20, () -> insert(key));
+                FrameLayout v = key(wrap, r, key, desc, weight, keyH, theme.kbKeyPrimary, theme.kbInk, 20, () -> insert(key));
                 letters.addLetter(lower.charAt(0), v);
             } else {
-                TextView v = button(r, key, null, weight, keyH, WHITE, INK, 20, () -> insert(key));
+                TextView v = button(r, key, null, weight, keyH, theme.kbKeyPrimary, theme.kbInk, 20 * keyTextScale, () -> insert(key));
                 if(quickSymbols) letters.quickSymbol(v,key);
                 String alternatives = SymbolPages.alternatives(lower.charAt(0));
                 if (!alternatives.isEmpty()) v.setOnLongClickListener(anchor -> {
-                    PopupMenu menu = new PopupMenu(this,anchor);
+                    Context menuContext = new ContextThemeWrapper(this,
+                        theme.dark ? android.R.style.Theme_Material_NoActionBar : android.R.style.Theme_Material_Light_NoActionBar);
+                    PopupMenu menu = new PopupMenu(menuContext, anchor);
                     for(int j=0;j<alternatives.length();j++) menu.getMenu().add(alternatives.substring(j,j+1));
                     menu.setOnMenuItemClickListener(item -> { insert(item.getTitle().toString()); return true; });
                     menu.show(); return true;
@@ -916,7 +964,7 @@ public final class GigaKeyboard extends InputMethodService {
         chip.setEllipsize(null);
     }
     private TextView chip(String title,String desc,boolean main,Runnable action) {
-        TextView option=button(candidateBar,title,desc,1,CHIP_HEIGHT, main?SECONDARY:WHITE,INK,14,action);
+        TextView option=button(candidateBar,title,desc,1,CHIP_HEIGHT, main?theme.kbChipMain:theme.kbChipRegular,theme.kbInk,14,action);
         option.setEllipsize(TextUtils.TruncateAt.END);
         option.setPadding(dp(5),0,dp(5),0);
         if(main) option.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
@@ -1163,6 +1211,7 @@ public final class GigaKeyboard extends InputMethodService {
         int type = info.inputType & InputType.TYPE_MASK_CLASS;
         symbols = type == InputType.TYPE_CLASS_NUMBER || type == InputType.TYPE_CLASS_PHONE || type == InputType.TYPE_CLASS_DATETIME;
         if(canOffer(info)) { warmNextWords(); warmLexicon(russian); }
+        applyTheme();
         updateCaps(); drawKeys(); renderStatus();
     }
     @Override public void onUpdateSelection(int oldStart, int oldEnd, int newStart, int newEnd,
