@@ -10,6 +10,7 @@ import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.StateListDrawable;
@@ -237,8 +238,15 @@ public final class SetupActivity extends Activity {
             | WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
             | WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
         boolean darkNavIcons = !theme.dark && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1;
+        window.setBackgroundDrawable(new ColorDrawable(theme.page));
         window.setStatusBarColor(theme.page);
         window.setNavigationBarColor(theme.dark ? theme.page : (darkNavIcons ? theme.page : theme.ink));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.setNavigationBarDividerColor(Color.TRANSPARENT);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.setNavigationBarContrastEnforced(false);
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             var controller = window.getInsetsController();
             if (controller != null) {
@@ -282,9 +290,9 @@ public final class SetupActivity extends Activity {
         }
     }
 
-    private static void enabledLook(Button b, boolean on) {
-        b.setEnabled(on);
-        b.setAlpha(on ? 1f : 0.48f);
+    private static void enabledLook(View v, boolean on) {
+        v.setEnabled(on);
+        v.setAlpha(on ? 1f : 0.48f);
     }
 
     private String versionName() {
@@ -429,9 +437,20 @@ public final class SetupActivity extends Activity {
         text(card, "Выключено: по одному символу до отпускания.", 14, false, theme.muted, 4);
         toggle(card, "Ряд цифр над буквами", SwipePrefs.numberRow(this),
             (v, checked) -> SwipePrefs.numberRow(this, checked));
-        toggle(card, "Символы на буквах (удержание)", SwipePrefs.letterSymbols(this),
-            (v, checked) -> SwipePrefs.letterSymbols(this, checked));
+        boolean symbolsOn = SwipePrefs.letterSymbols(this);
+        final Switch[] prominentSymbols = new Switch[1];
+        final TextView[] prominentSub = new TextView[1];
+        toggle(card, "Символы на буквах (удержание)", symbolsOn, (v, checked) -> {
+            SwipePrefs.letterSymbols(this, checked);
+            enabledLook(prominentSymbols[0], checked);
+            prominentSub[0].setAlpha(checked ? 1f : 0.48f);
+        });
         text(card, "Подсказка в углу клавиши. Удержите букву и отпустите или проведите к нужному знаку.", 14, false, theme.muted, 4);
+        prominentSymbols[0] = toggle(card, "Сделать доп. символы заметней", SwipePrefs.prominentLetterSymbols(this),
+            (v, checked) -> SwipePrefs.prominentLetterSymbols(this, checked));
+        prominentSub[0] = text(card, "Чуть крупнее и ближе по контрасту к основным буквам.", 14, false, theme.muted, 4);
+        enabledLook(prominentSymbols[0], symbolsOn);
+        prominentSub[0].setAlpha(symbolsOn ? 1f : 0.48f);
         text(card, "Тема оформления", 16, true, theme.ink, 12);
         LinearLayout themeRowTop = row(card, 8);
         LinearLayout themeRowBottom = row(card, 8);

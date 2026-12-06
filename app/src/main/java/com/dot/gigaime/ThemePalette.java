@@ -7,7 +7,7 @@ final class ThemePalette {
     final boolean dark;
     final int kbBg, kbStrip, kbKeyPrimary, kbKeySecondary;
     final int kbChipRegular, kbChipMain, kbAbortBg;
-    final int kbAccent, kbOnAccent, kbInk, kbHint, kbMicDisabled;
+    final int kbAccent, kbOnAccent, kbInk, kbHint, kbHintProminent, kbMicDisabled;
     final int kbRipple, kbSwipeTrail, kbVoiceRec, kbVoiceDec;
     final int kbPopupBg, kbPopupStroke;
     final int ledIdleFill, ledIdleStroke, ledLitFill, ledLitStroke;
@@ -22,7 +22,7 @@ final class ThemePalette {
             boolean dark,
             int kbBg, int kbStrip, int kbKeyPrimary, int kbKeySecondary,
             int kbChipRegular, int kbChipMain, int kbAbortBg,
-            int kbAccent, int kbOnAccent, int kbInk, int kbHint, int kbMicDisabled,
+            int kbAccent, int kbOnAccent, int kbInk, int kbHint, int kbHintProminent, int kbMicDisabled,
             int kbRipple, int kbSwipeTrail, int kbVoiceRec, int kbVoiceDec,
             int kbPopupBg, int kbPopupStroke,
             int ledIdleFill, int ledIdleStroke, int ledLitFill, int ledLitStroke,
@@ -43,6 +43,7 @@ final class ThemePalette {
         this.kbOnAccent = kbOnAccent;
         this.kbInk = kbInk;
         this.kbHint = kbHint;
+        this.kbHintProminent = kbHintProminent;
         this.kbMicDisabled = kbMicDisabled;
         this.kbRipple = kbRipple;
         this.kbSwipeTrail = kbSwipeTrail;
@@ -86,7 +87,7 @@ final class ThemePalette {
         false,
         0xFFE7EBF7, 0xFFE0E6F6, 0xFFFFFFFF, 0xFFCFD8F0,
         0xFFFFFFFF, 0xFFCFD8F0, 0xFFF2F5FC,
-        0xFF364CB4, 0xFFFFFFFF, 0xFF18223C, 0xFF7A849E, 0xFF657083,
+        0xFF364CB4, 0xFFFFFFFF, 0xFF18223C, 0xFF7A849E, 0xFF36415E, 0xFF657083,
         0x273C52CA, 0xBA4059D0, 0xFF4258C8, 0xFF6B74AA,
         0xFFFFFFFF, 0xFFDCE3F4,
         0xFF8F97A8, 0xFF596580, 0xFFB7EE95, 0xFF548A43,
@@ -101,7 +102,7 @@ final class ThemePalette {
         true,
         0xFF121624, 0xFF0E121E, 0xFF252D42, 0xFF1A2032,
         0xFF1C2336, 0xFF2B3B6E, 0xFF1F273D,
-        0xFF4A66D8, 0xFFFFFFFF, 0xFFE8ECF8, 0xFF8F9BB8, 0xFF636E88,
+        0xFF4A66D8, 0xFFFFFFFF, 0xFFE8ECF8, 0xFF8F9BB8, 0xFFCFD6E8, 0xFF636E88,
         0x2E8BA4FF, 0xCC7595FF, 0xFF7595FF, 0xFF8E99C4,
         0xFF2B344D, 0xFF414E6E,
         0xFF7B859C, 0xFF4C556B, 0xFFA8EB84, 0xFF4E8B3D,
@@ -114,17 +115,17 @@ final class ThemePalette {
 
     static final ThemePalette AMOLED_INDIGO = new ThemePalette(
         true,
-        0xFF000000, 0xFF090C14, 0xFF1D2230, 0xFF121622,
-        0xFF141926, 0xFF22305A, 0xFF181E2C,
-        0xFF445EC9, 0xFFFFFFFF, 0xFFDFE5F4, 0xFF838EA8, 0xFF576078,
+        0xFF000000, 0xFF000000, 0xFF191B22, 0xFF101216,
+        0xFF14161D, 0xFF202E57, 0xFF161820,
+        0xFF445EC9, 0xFFFFFFFF, 0xFFE0E5F0, 0xFF838DA3, 0xFFC5CDDE, 0xFF5A6275,
         0x2E7E99FF, 0xCC6E8EFF, 0xFF6E8EFF, 0xFF828CB5,
-        0xFF22283A, 0xFF38435E,
+        0xFF21242E, 0xFF393F52,
         0xFF6E778C, 0xFF42495C, 0xFF9CE378, 0xFF447B35,
-        0xFF000000, 0xFF0E121B, 0xFF1F2638, 0xFF080B12, 0xFF1A2133, 0xFF192030,
-        0xFFDFE5F4, 0xFFACB6CF, 0xFF445EC9, 0xFF1A2442, 0xFFA3B8FF, 0x2E7E99FF,
-        0xFF6E8EFF, 0x66445EC9, 0xFF6E7894, 0x553A435C,
-        0xFF080B12, 0xFF78839E, 0xFF333E59,
-        0xFF0F2B1D, 0xFF6CE0A0, 0xFF30220D, 0xFFF8CC46, 0xFF191F2E, 0xFFACB6CF, 0xFFFF8A80
+        0xFF000000, 0xFF000000, 0xFF262A36, 0xFF11131A, 0xFF232733, 0xFF1F232E,
+        0xFFE0E5F0, 0xFFA9B2C7, 0xFF445EC9, 0xFF17203B, 0xFFA3B8FF, 0x2E7E99FF,
+        0xFF6E8EFF, 0xFF5674EB, 0xFF7D859B, 0xFF8A94AB,
+        0xFF000000, 0xFF7E879E, 0xFF525A70,
+        0xFF0D291B, 0xFF6CE0A0, 0xFF2E200B, 0xFFF8CC46, 0xFF181B24, 0xFFA9B2C7, 0xFFFF8A80
     );
 
     static int normalizeMode(int mode) {

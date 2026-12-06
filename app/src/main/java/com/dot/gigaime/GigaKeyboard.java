@@ -8,6 +8,7 @@ import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.text.TextUtils;
@@ -141,7 +142,8 @@ public final class GigaKeyboard extends InputMethodService {
     private int cursor = -1, expectedSpaceCursor = -1, expectedAutoSpaceCursor = -1;
     private String message = "";
     private boolean russian = true, shift, symbols, decoding, destroyed;
-    private boolean deleteWords, numberRow, letterSymbols;
+    private boolean deleteWords, numberRow, letterSymbols, prominentLetterSymbols;
+    private static final Typeface PROMINENT_HINT_TYPEFACE = Typeface.create("sans-serif-medium", Typeface.NORMAL);
     private static final int KEY_HEIGHT = SwipePrefs.NORMAL_KEY_HEIGHT_DP, DIGIT_HEIGHT = 40, KEY_MARGIN = 2;
     private float keyH, keyTextScale;
     private Session active;
@@ -166,6 +168,7 @@ public final class GigaKeyboard extends InputMethodService {
         deleteWords=SwipePrefs.deleteWords(this);
         numberRow=SwipePrefs.numberRow(this);
         letterSymbols=SwipePrefs.letterSymbols(this);
+        prominentLetterSymbols=SwipePrefs.prominentLetterSymbols(this);
         if(!swipeEnabled && pendingSwipe!=0) { ++editGeneration; pendingSwipe=0; }
         renderStatus();
         if(letters!=null) drawKeys();
@@ -206,6 +209,12 @@ public final class GigaKeyboard extends InputMethodService {
         // Android 8 forces light navigation icons over the IME.
         boolean darkIcons = !theme.dark && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P;
         window.setNavigationBarColor(theme.dark ? theme.kbBg : (darkIcons ? theme.kbBg : theme.kbInk));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.setNavigationBarDividerColor(Color.TRANSPARENT);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.setNavigationBarContrastEnforced(false);
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             var controller = window.getInsetsController();
             if (controller != null) {
@@ -323,6 +332,7 @@ public final class GigaKeyboard extends InputMethodService {
         deleteWords = SwipePrefs.deleteWords(this);
         numberRow = SwipePrefs.numberRow(this);
         letterSymbols = SwipePrefs.letterSymbols(this);
+        prominentLetterSymbols = SwipePrefs.prominentLetterSymbols(this);
         letters = new SwipeBoard(this, theme, new SwipeBoard.Listener() {
             @Override public void onSwipe(List<SwipeDecoder.Point> trace, Map<Character,SwipeDecoder.Point> centers) {
                 commitSwipe(trace, centers);
@@ -461,16 +471,24 @@ public final class GigaKeyboard extends InputMethodService {
                     }
                     desc = d.toString();
                 }
+                boolean prominentHints = letterSymbols && prominentLetterSymbols;
                 FrameLayout wrap = new FrameLayout(this);
                 TextView letter = new TextView(this);
                 letter.setText(key); letter.setTextColor(theme.kbInk); letter.setTextSize(20 * keyTextScale);
                 letter.setGravity(Gravity.CENTER); letter.setSingleLine();
+                if (prominentHints) letter.setPadding(0, dp(4), 0, 0);
                 letter.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
                 wrap.addView(letter, new FrameLayout.LayoutParams(-1, -1));
                 String hint = LetterSymbols.hint(lower.charAt(0), russian, numberRow, letterSymbols);
                 if (hint != null) {
                     TextView h = new TextView(this);
-                    h.setText(hint); h.setTextColor(theme.kbHint); h.setTextSize(9 * keyTextScale);
+                    h.setText(hint);
+                    h.setTextColor(prominentHints ? theme.kbHintProminent : theme.kbHint);
+                    h.setTextSize((prominentHints ? 11f : 9f) * keyTextScale);
+                    if (prominentHints) {
+                        h.setTypeface(PROMINENT_HINT_TYPEFACE);
+                        h.setIncludeFontPadding(false);
+                    }
                     h.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
                     FrameLayout.LayoutParams hp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.RIGHT);
                     hp.topMargin = dp(2); hp.rightMargin = dp(3);

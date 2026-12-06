@@ -220,6 +220,25 @@ public final class TypingSmoke {
         return 0.2126 * r + 0.7152 * g + 0.0722 * b;
     }
 
+    private static double linearChannel(int c) {
+        double s = c / 255.0;
+        return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    }
+
+    private static double wcagContrast(int a, int b) {
+        double la = 0.2126 * linearChannel((a >> 16) & 0xFF)
+            + 0.7152 * linearChannel((a >> 8) & 0xFF)
+            + 0.0722 * linearChannel(a & 0xFF);
+        double lb = 0.2126 * linearChannel((b >> 16) & 0xFF)
+            + 0.7152 * linearChannel((b >> 8) & 0xFF)
+            + 0.0722 * linearChannel(b & 0xFF);
+        return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+    }
+
+    private static int maxChannel(int argb) {
+        return Math.max((argb >> 16) & 0xFF, Math.max((argb >> 8) & 0xFF, argb & 0xFF));
+    }
+
     private static void checkThemePalette() {
         require(ThemePalette.normalizeMode(-1) == ThemePalette.SYSTEM && ThemePalette.normalizeMode(99) == ThemePalette.SYSTEM,
             "invalid theme modes fall back to SYSTEM");
@@ -230,11 +249,19 @@ public final class TypingSmoke {
         require(ThemePalette.resolve(ThemePalette.DARK, false) == ThemePalette.DARK_INDIGO, "DARK overrides day");
         require(ThemePalette.resolve(ThemePalette.AMOLED, false) == ThemePalette.AMOLED_INDIGO
             && ThemePalette.resolve(ThemePalette.AMOLED, true) == ThemePalette.AMOLED_INDIGO, "AMOLED overrides system");
-        require(ThemePalette.AMOLED_INDIGO.kbBg == 0xFF000000 && ThemePalette.AMOLED_INDIGO.page == 0xFF000000,
-            "AMOLED uses pure black tray and page");
-        require(luminance(ThemePalette.AMOLED_INDIGO.kbBg) < luminance(ThemePalette.AMOLED_INDIGO.kbStrip)
-            && luminance(ThemePalette.AMOLED_INDIGO.kbStrip) < luminance(ThemePalette.AMOLED_INDIGO.kbKeySecondary),
-            "AMOLED strip sits cleanly between black tray and secondary keys");
+        ThemePalette amoled = ThemePalette.AMOLED_INDIGO;
+        require(amoled.kbBg == 0xFF000000 && amoled.kbStrip == 0xFF000000
+            && amoled.page == 0xFF000000 && amoled.card == 0xFF000000 && amoled.inputBg == 0xFF000000,
+            "AMOLED uses pure black tray, strip, page, card and input background");
+        for (int surface : new int[]{amoled.kbKeySecondary, amoled.kbKeyPrimary, amoled.kbChipRegular, amoled.inset}) {
+            require(maxChannel(surface) >= 16,
+                "AMOLED elevated surface stays above OLED near-black crush zone: " + Integer.toHexString(surface));
+        }
+        require(luminance(amoled.kbStrip) < luminance(amoled.kbChipRegular)
+            && luminance(amoled.kbChipRegular) < luminance(amoled.kbChipMain),
+            "AMOLED strip chips step cleanly above pure black");
+        require(wcagContrast(amoled.inputStroke, amoled.inputBg) >= 3.0,
+            "AMOLED input outline meets 3:1 non-text contrast");
         require(!ThemePalette.LIGHT_INDIGO.dark && ThemePalette.DARK_INDIGO.dark && ThemePalette.AMOLED_INDIGO.dark,
             "dark flags match");
         for (ThemePalette d : new ThemePalette[]{ThemePalette.DARK_INDIGO, ThemePalette.AMOLED_INDIGO}) {
@@ -244,6 +271,11 @@ public final class TypingSmoke {
                 "dark primary candidate chip stands out over regular chips");
         }
         for (ThemePalette p : new ThemePalette[]{ThemePalette.LIGHT_INDIGO, ThemePalette.DARK_INDIGO, ThemePalette.AMOLED_INDIGO}) {
+            double cHint = wcagContrast(p.kbHint, p.kbKeyPrimary);
+            double cProm = wcagContrast(p.kbHintProminent, p.kbKeyPrimary);
+            double cInk = wcagContrast(p.kbInk, p.kbKeyPrimary);
+            require(cProm > cHint && cProm < cInk && cProm >= 7.0 && (cInk - cProm) < (cProm - cHint),
+                "prominent hints sit cleanly closer to main key ink than default hints");
             int idle = p.ledIdleFill;
             int r = (idle >> 16) & 0xFF, g = (idle >> 8) & 0xFF, b = idle & 0xFF;
             require(r >= 80 && r <= 175 && g >= 95 && g <= 185 && b >= 110 && b <= 200,
@@ -252,7 +284,7 @@ public final class TypingSmoke {
                 && ThemePalette.lerpRgb(p.ledIdleFill, p.ledLitFill, 1f) == p.ledLitFill,
                 "LED lerp endpoints preserve exact colors");
         }
-        System.out.println("ThemePalette: mode resolution, dark/AMOLED hierarchy and LED bounds passed");
+        System.out.println("ThemePalette: mode resolution, dark/AMOLED hierarchy, prominent hints and LED bounds passed");
     }
 
     private static String unescape(String s) {
