@@ -349,6 +349,7 @@ public final class GigaKeyboard extends InputMethodService {
                 return shifted;
             }
             @Override public void onHoldChoice(String text) { insert(text); }
+            @Override public void onOpenSettings() { openSettings(); }
         }, new HeldKeys.Action() {
             @Override public boolean startHold() {
                 heldConnection=getCurrentInputConnection(); heldEditor=getCurrentInputEditorInfo();
@@ -410,7 +411,8 @@ public final class GigaKeyboard extends InputMethodService {
             charRow(russian ? "йцукенгшщзхъ" : "qwertyuiop");
             charRow(russian ? "фывапролджэ" : "asdfghjkl");
             LinearLayout r = row(); letters.addView(r);
-            button(r, shiftLatch.locked() ? "⇪" : shift ? "⬆" : "⇧",
+            int shiftState = shiftLatch.locked() ? KeyIcons.SHIFT_LOCKED : shift ? KeyIcons.SHIFT_ON : KeyIcons.SHIFT_OFF;
+            key(KeyIcons.shiftKey(this, shiftState, shift ? theme.kbOnAccent : theme.kbInk), r, "",
                 shiftLatch.locked() ? "Caps Lock включён. Дважды нажмите для выключения" : "Shift. Дважды нажмите для Caps Lock",
                 1.3f, keyH, shift ? theme.kbAccent : theme.kbKeySecondary, shift ? theme.kbOnAccent : theme.kbInk, 18, this::tapShift);
             addChars(r, russian ? "ячсмитьбю" : "zxcvbnm", 1);
@@ -427,8 +429,14 @@ public final class GigaKeyboard extends InputMethodService {
         language.setOnLongClickListener(v -> {
             getSystemService(InputMethodManager.class).showInputMethodPicker(); return true;
         });
-        TextView comma=button(bottom, ",", null, .8f, keyH, theme.kbKeyPrimary, theme.kbInk, 19 * keyTextScale, () -> insert(","));
+        boolean prominentCommaHint = letterSymbols && prominentLetterSymbols;
+        TextView comma = key(KeyIcons.commaKey(this,
+                prominentCommaHint ? theme.kbHintProminent : theme.kbHint,
+                (prominentCommaHint ? 14.5f : 13f) * keyTextScale,
+                !quickSymbols, prominentCommaHint),
+            bottom, ",", "Запятая, удерживать для настроек", .8f, keyH, theme.kbKeyPrimary, theme.kbInk, 19 * keyTextScale, () -> insert(","));
         if(quickSymbols) letters.quickSymbol(comma,",");
+        else letters.holdSettings(comma);
         letters.holdSpace(button(bottom, "", "Пробел", 3.3f, keyH, theme.kbKeyPrimary, theme.kbInk, 14, this::space));
         mic = key(new MicKey(this, theme), bottom, "", "Начать диктовку", 1.08f, keyH, theme.kbKeyPrimary, theme.kbInk, 14, this::toggleMic);
         mic.setOnTouchListener((v, event) -> {
@@ -446,7 +454,7 @@ public final class GigaKeyboard extends InputMethodService {
         });
         TextView period=button(bottom, ".", null, .8f, keyH, theme.kbKeyPrimary, theme.kbInk, 19 * keyTextScale, () -> insert("."));
         if(quickSymbols) letters.quickSymbol(period,".");
-        button(bottom, "↵", "Ввод", 1.15f, keyH, theme.kbKeySecondary, theme.kbInk, 19, this::enter);
+        key(KeyIcons.enterKey(this, theme.kbInk), bottom, "", "Ввод", 1.15f, keyH, theme.kbKeySecondary, theme.kbInk, 19, this::enter);
         renderStatus();
     }
 
@@ -510,6 +518,14 @@ public final class GigaKeyboard extends InputMethodService {
                 });
             }
         }
+    }
+    private void openSettings() {
+        if (destroyed || !isInputViewShown()) return;
+        edited();
+        requestHideSelf(0);
+        if (ownDemo(getCurrentInputEditorInfo())) return;
+        startActivity(new Intent(this, SetupActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
     }
     private void tapShift() {
         invalidatePendingEdit();
