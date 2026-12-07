@@ -23,6 +23,7 @@ final class SwipeBoard extends LinearLayout {
         void onKeyboardLayout(Map<Character, SwipeDecoder.Point> keyCenters);
         String[] holdOptions(char c);
         void onHoldChoice(String text);
+        void onOpenSettings();
     }
     private final Listener listener;
     private final HeldKeys held;
@@ -36,16 +37,17 @@ final class SwipeBoard extends LinearLayout {
     private boolean captured, swiping, enabled = true;
     private int pointer;
     private float lastX, lastY;
-    private View holdKey;
+    private View holdKey, settingsKey;
     private String[] holdOpts;
     private int holdSel = -1;
-    private boolean holding;
+    private boolean holding, holdSettings;
     private MotionEvent downEvent;
     private final RectF popup = new RectF();
     private float cellW, cellH;
     private final Runnable holdTimer = this::fireHold;
     private final Paint popupFill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint popupText = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint popupIcon = new Paint(Paint.ANTI_ALIAS_FLAG);
     private ThemePalette theme;
 
     SwipeBoard(Context context, ThemePalette theme, Listener listener, HeldKeys.Action heldAction) {
@@ -68,12 +70,13 @@ final class SwipeBoard extends LinearLayout {
         invalidate();
     }
     void setSwipeEnabled(boolean enabled) { this.enabled = enabled; if (!enabled) cancelTrace(); }
-    void resetLetters() { cancelTrace(); letters.clear(); held.clearKeys(); cancelHold(); }
+    void resetLetters() { cancelTrace(); letters.clear(); settingsKey = null; held.clearKeys(); cancelHold(); }
     void holdDelete(View key) { held.deleteKey(key); }
     void holdSpace(View key) { held.spaceKey(key); }
     void holdSymbols(View key) { held.quickKey(key); }
+    void holdSettings(View key) { settingsKey = key; }
     void quickSymbol(View key,String symbol) { held.symbolKey(key,symbol); }
-    void cancelHeld() { held.cancel(); }
+    void cancelHeld() { held.cancel(); cancelHold(); }
     void addLetter(char c, View key) { letters.put(c, key); }
     void cancelTrace() {
         motion.reset(); swiping = false;
@@ -152,15 +155,23 @@ final class SwipeBoard extends LinearLayout {
             if(r.isEmpty() || !r.contains((int)px,(int)py)) continue;
             String[] opts=listener.holdOptions(entry.getKey());
             if(opts==null || opts.length==0) return;
-            holdKey=entry.getValue(); holdOpts=opts;
+            holdKey=entry.getValue(); holdOpts=opts; holdSettings=false;
             downEvent=MotionEvent.obtain(e);
             postDelayed(holdTimer,ViewConfiguration.get(getContext()).getLongPressTimeout());
             return;
         }
+        if(settingsKey!=null && settingsKey.isShown()) {
+            Rect r=bounds(settingsKey);
+            if(!r.isEmpty() && r.contains((int)px,(int)py)) {
+                holdKey=settingsKey; holdOpts=null; holdSettings=true;
+                downEvent=MotionEvent.obtain(e);
+                postDelayed(holdTimer,ViewConfiguration.get(getContext()).getLongPressTimeout());
+            }
+        }
     }
     private void cancelHoldTimer() {
         removeCallbacks(holdTimer);
-        holdKey=null; holdOpts=null;
+        holdKey=null; holdOpts=null; holdSettings=false;
         if(downEvent!=null) { downEvent.recycle(); downEvent=null; }
     }
     private void cancelHold() { cancelHoldTimer(); holding=false; holdSel=-1; invalidate(); }
@@ -171,26 +182,42 @@ final class SwipeBoard extends LinearLayout {
         cancelTrace();
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         Rect r=bounds(holdKey);
-        cellW=r.width(); cellH=40*density;
-        float w=cellW*holdOpts.length, left=r.left;
-        if(left+w>getWidth()) left=Math.max(0,getWidth()-w);
-        float top=Math.max(r.top-cellH-2*density,-getTop());
-        popup.set(left,top,left+w,top+cellH);
+        cellH=40*density;
+        if(holdSettings) {
+            cellW=Math.max(r.width(), 40*density);
+            float left=Math.max(0, Math.min(getWidth()-cellW, r.exactCenterX()-cellW/2f));
+            float top=Math.max(r.top-cellH-2*density, -getTop());
+            popup.set(left, top, left+cellW, top+cellH);
+        } else {
+            cellW=r.width();
+            float w=cellW*holdOpts.length, left=r.left;
+            if(left+w>getWidth()) left=Math.max(0,getWidth()-w);
+            float top=Math.max(r.top-cellH-2*density,-getTop());
+            popup.set(left,top,left+w,top+cellH);
+        }
         invalidate();
     }
     private boolean handleHold(MotionEvent e,int action) {
         int idx=e.findPointerIndex(pointer);
         if(action==MotionEvent.ACTION_MOVE && idx>=0) {
             float px=e.getX(idx)+rawOffsetX(e), py=e.getY(idx)+rawOffsetY(e);
-            holdSel=py>=popup.top-cellH && py<=popup.bottom+cellH
-                ? Math.min(holdOpts.length-1,Math.max(0,(int)((px-popup.left)/cellW))) : -1;
+            if(holdSettings) {
+                holdSel=py>=popup.top-cellH && py<=popup.bottom+cellH
+                    && px>=popup.left-cellW && px<=popup.right+cellW ? 0 : -1;
+            } else {
+                holdSel=py>=popup.top-cellH && py<=popup.bottom+cellH
+                    ? Math.min(holdOpts.length-1,Math.max(0,(int)((px-popup.left)/cellW))) : -1;
+            }
             invalidate();
             return true;
         }
         if(action==MotionEvent.ACTION_UP) {
-            String pick=holdSel>=0 && holdSel<holdOpts.length ? holdOpts[holdSel] : null;
+            boolean openSettings=holdSettings && holdSel==0;
+            String pick=!holdSettings && holdOpts!=null && holdSel>=0 && holdSel<holdOpts.length
+                ? holdOpts[holdSel] : null;
             cancelHold();
-            if(pick!=null) listener.onHoldChoice(pick);
+            if(openSettings) listener.onOpenSettings();
+            else if(pick!=null) listener.onHoldChoice(pick);
             return true;
         }
         if(action==MotionEvent.ACTION_CANCEL || action==MotionEvent.ACTION_POINTER_DOWN) { cancelHold(); return true; }
@@ -299,7 +326,7 @@ final class SwipeBoard extends LinearLayout {
     @Override protected void dispatchDraw(Canvas canvas) {
         super.dispatchDraw(canvas);
         if (swiping) canvas.drawPath(path, trail);
-        if (!holding || holdOpts == null) return;
+        if (!holding || (!holdSettings && holdOpts == null)) return;
         float radius=8*density;
         popupFill.setStyle(Paint.Style.FILL); popupFill.setColor(theme.kbPopupBg);
         canvas.drawRoundRect(popup,radius,radius,popupFill);
@@ -311,6 +338,11 @@ final class SwipeBoard extends LinearLayout {
         popupFill.setStyle(Paint.Style.STROKE); popupFill.setStrokeWidth(density);
         popupFill.setColor(theme.kbPopupStroke);
         canvas.drawRoundRect(popup,radius,radius,popupFill);
+        if(holdSettings) {
+            KeyIcons.drawGear(canvas, popupIcon, popup.centerX(), popup.centerY(),
+                21.5f * density, holdSel == 0 ? theme.kbOnAccent : theme.kbInk, 1.65f);
+            return;
+        }
         popupText.setTextSize(18*density);
         float ty=popup.centerY()-(popupText.ascent()+popupText.descent())/2;
         for(int i=0;i<holdOpts.length;i++) {

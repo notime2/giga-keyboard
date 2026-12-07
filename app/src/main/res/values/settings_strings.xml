@@ -45,7 +45,7 @@
     <string name="settings_guide_voice">Диктовка</string>
     <string name="settings_guide_voice_body">Нажмите микрофон справа от пробела, говорите и нажмите его снова — или держите микрофон, пока говорите. За раз до %1$d секунд. Кнопка «✕» в панели прерывает диктовку. Текст не отправляется сам.</string>
     <string name="settings_guide_letters">Буквы и регистр</string>
-    <string name="settings_guide_letters_body">RU/EN меняет раскладку. Удержание «е» вводит «ё». Двойной пробел ставит точку. Двойной Shift включает и выключает Caps Lock. Удержание ⌫ удаляет символы или слова по настройке. Скольжение по пробелу двигает курсор.</string>
+    <string name="settings_guide_letters_body">RU/EN меняет раскладку. Удержание «е» вводит «ё». Двойной пробел ставит точку. Двойной Shift включает и выключает Caps Lock. Удержание ⌫ удаляет символы или слова по настройке. Скольжение по пробелу двигает курсор. Удержание «,» открывает настройки.</string>
     <string name="settings_guide_symbols">Символы</string>
     <string name="settings_guide_symbols_body">Удержите «123», проведите к знаку и отпустите. Кнопка «=\\&lt;» в разделе «123» открывает вторую страницу символов.</string>
     <string name="settings_guide_privacy">Приватность</string>

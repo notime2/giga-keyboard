@@ -45,7 +45,7 @@
     <string name="settings_guide_voice">Dictation</string>
     <string name="settings_guide_voice_body">Tap the microphone to the right of the space bar, speak, then tap it again. Or hold the microphone while speaking. You can record for up to %1$d seconds at a time. Tap ✕ above the keys to cancel. Dictated text is never sent automatically.</string>
     <string name="settings_guide_letters">Letters and capitalization</string>
-    <string name="settings_guide_letters_body">Tap RU/EN to switch layouts. Hold е to type ё. Double-tap Space to insert a period. Double-tap Shift to turn Caps Lock on or off. Hold ⌫ to delete characters or words, depending on your settings. Slide along the space bar to move the cursor.</string>
+    <string name="settings_guide_letters_body">Tap RU/EN to switch layouts. Hold е to type ё. Double-tap Space to insert a period. Double-tap Shift to turn Caps Lock on or off. Hold ⌫ to delete characters or words, depending on your settings. Slide along the space bar to move the cursor. Hold , to open settings.</string>
     <string name="settings_guide_symbols">Symbols</string>
     <string name="settings_guide_symbols_body">Hold 123, slide to a symbol, then lift your finger. On the 123 layout, tap =\\&lt; to open the second page of symbols.</string>
     <string name="settings_guide_privacy">Privacy</string>
