@@ -48,7 +48,7 @@ public final class SetupActivity extends Activity {
     private static final int IMPORT_DICTIONARY = 8, EXPORT_DICTIONARY = 9;
 
     private static boolean dictionaryBusy;
-    private static String dictionaryMessage = "";
+    private static SettingsText dictionaryMessage;
     private ThemePalette theme = ThemePalette.LIGHT_INDIGO;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private ScrollView scroll;
@@ -67,16 +67,6 @@ public final class SetupActivity extends Activity {
     };
 
     private int dp(float x) { return Math.round(x * getResources().getDisplayMetrics().density); }
-
-    private static String count(int n) {
-        String s = Integer.toString(n);
-        StringBuilder b = new StringBuilder();
-        for (int i = 0; i < s.length(); i++) {
-            if (i > 0 && (s.length() - i) % 3 == 0) b.append('\u00A0');
-            b.append(s.charAt(i));
-        }
-        return b.toString();
-    }
 
     private static void set(TextView v, CharSequence s) {
         if (!v.getText().toString().contentEquals(s)) v.setText(s);
@@ -390,74 +380,74 @@ public final class SetupActivity extends Activity {
             bp.setMarginStart(dp(8));
             titleRow.addView(badge, bp);
         }
-        text(column, "Свайп и офлайн-диктовка на русском и английском", 14, false, theme.muted, 4);
+        text(column, getString(R.string.settings_intro), 14, false, theme.muted, 4);
         hero.addView(column, new LinearLayout.LayoutParams(0, -2, 1));
     }
 
     private void buildSetupCard(LinearLayout content) {
         LinearLayout card = card(content);
-        heading(card, "Настройка", 0);
-        text(card, "Три шага, чтобы диктовка и свайп заработали.", 14, false, theme.muted, 4);
+        heading(card, getString(R.string.settings_setup), 0);
+        text(card, getString(R.string.settings_setup_intro), 14, false, theme.muted, 4);
 
-        TextView[] model = statusRow(card, "1. Модель диктовки", 16);
+        TextView[] model = statusRow(card, getString(R.string.settings_model_step), 16);
         modelPill = model[0];
         modelSub = model[1];
-        modelButton = primary(card, "Скачать модель · около 242 МБ", v -> {
+        modelButton = primary(card, getString(R.string.settings_model_download), v -> {
             ModelStore.download(this);
             ui.removeCallbacks(refresh);
             refresh.run();
         });
         divider(card, 16);
 
-        TextView[] mic = statusRow(card, "2. Микрофон", 16);
+        TextView[] mic = statusRow(card, getString(R.string.settings_mic_step), 16);
         micPill = mic[0];
         micSub = mic[1];
-        microphoneButton = primary(card, "Разрешить микрофон", v ->
+        microphoneButton = primary(card, getString(R.string.settings_mic_allow), v ->
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 7));
         divider(card, 16);
 
-        TextView[] ime = statusRow(card, "3. Клавиатура в Android", 16);
+        TextView[] ime = statusRow(card, getString(R.string.settings_ime_step), 16);
         imePill = ime[0];
         imeSub = ime[1];
-        imeSettingsButton = tonal(card, "Открыть настройки клавиатур", v ->
+        imeSettingsButton = tonal(card, getString(R.string.settings_ime_open), v ->
             startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)));
-        imePickButton = tonal(card, "Выбрать клавиатуру", v ->
+        imePickButton = tonal(card, getString(R.string.settings_ime_pick), v ->
             getSystemService(InputMethodManager.class).showInputMethodPicker());
     }
 
     private void buildSwipeCard(LinearLayout content) {
         LinearLayout card = card(content);
-        heading(card, "Свайп и проверка", 0);
-        toggle(card, "Набор свайпом", SwipePrefs.enabled(this),
+        heading(card, getString(R.string.settings_swipe), 0);
+        toggle(card, getString(R.string.settings_swipe_enable), SwipePrefs.enabled(this),
             (v, checked) -> SwipePrefs.enabled(this, checked));
-        toggle(card, "Подсказки следующего слова", SwipePrefs.nextWordSuggestions(this),
+        toggle(card, getString(R.string.settings_next_word), SwipePrefs.nextWordSuggestions(this),
             (v, checked) -> SwipePrefs.nextWordSuggestions(this, checked));
-        toggle(card, "Удерживать ⌫: сначала символы, потом слова", SwipePrefs.deleteWords(this),
+        toggle(card, getString(R.string.settings_delete_words), SwipePrefs.deleteWords(this),
             (v, checked) -> SwipePrefs.deleteWords(this, checked));
-        text(card, "Выключено: по одному символу до отпускания.", 14, false, theme.muted, 4);
-        toggle(card, "Ряд цифр над буквами", SwipePrefs.numberRow(this),
+        text(card, getString(R.string.settings_delete_words_hint), 14, false, theme.muted, 4);
+        toggle(card, getString(R.string.settings_number_row), SwipePrefs.numberRow(this),
             (v, checked) -> SwipePrefs.numberRow(this, checked));
         boolean symbolsOn = SwipePrefs.letterSymbols(this);
         final Switch[] prominentSymbols = new Switch[1];
         final TextView[] prominentSub = new TextView[1];
-        toggle(card, "Символы на буквах (удержание)", symbolsOn, (v, checked) -> {
+        toggle(card, getString(R.string.settings_letter_symbols), symbolsOn, (v, checked) -> {
             SwipePrefs.letterSymbols(this, checked);
             enabledLook(prominentSymbols[0], checked);
             prominentSub[0].setAlpha(checked ? 1f : 0.48f);
         });
-        text(card, "Подсказка в углу клавиши. Удержите букву и отпустите или проведите к нужному знаку.", 14, false, theme.muted, 4);
-        prominentSymbols[0] = toggle(card, "Сделать доп. символы заметней", SwipePrefs.prominentLetterSymbols(this),
+        text(card, getString(R.string.settings_letter_symbols_hint), 14, false, theme.muted, 4);
+        prominentSymbols[0] = toggle(card, getString(R.string.settings_prominent_symbols), SwipePrefs.prominentLetterSymbols(this),
             (v, checked) -> SwipePrefs.prominentLetterSymbols(this, checked));
-        prominentSub[0] = text(card, "Чуть крупнее и ближе по контрасту к основным буквам.", 14, false, theme.muted, 4);
+        prominentSub[0] = text(card, getString(R.string.settings_prominent_symbols_hint), 14, false, theme.muted, 4);
         enabledLook(prominentSymbols[0], symbolsOn);
         prominentSub[0].setAlpha(symbolsOn ? 1f : 0.48f);
-        text(card, "Тема оформления", 16, true, theme.ink, 12);
+        text(card, getString(R.string.settings_theme), 16, true, theme.ink, 12);
         LinearLayout themeRowTop = row(card, 8);
         LinearLayout themeRowBottom = row(card, 8);
         themeButtons = new Button[]{
-            tonal(themeRowTop, "Системная", v -> selectTheme(ThemePalette.SYSTEM)),
-            tonal(themeRowTop, "Светлая", v -> selectTheme(ThemePalette.LIGHT)),
-            tonal(themeRowBottom, "Тёмная", v -> selectTheme(ThemePalette.DARK)),
+            tonal(themeRowTop, getString(R.string.settings_theme_system), v -> selectTheme(ThemePalette.SYSTEM)),
+            tonal(themeRowTop, getString(R.string.settings_theme_light), v -> selectTheme(ThemePalette.LIGHT)),
+            tonal(themeRowBottom, getString(R.string.settings_theme_dark), v -> selectTheme(ThemePalette.DARK)),
             tonal(themeRowBottom, "AMOLED", v -> selectTheme(ThemePalette.AMOLED))
         };
         for (Button b : themeButtons) b.setSingleLine(true);
@@ -472,10 +462,10 @@ public final class SetupActivity extends Activity {
         height.setThumbTintList(ColorStateList.valueOf(theme.switchOnThumb));
         height.setProgressTintList(ColorStateList.valueOf(theme.accent));
         height.setProgressBackgroundTintList(ColorStateList.valueOf(theme.switchOffTrack));
-        text(card, "Высота клавиатуры", 16, true, theme.ink, 12).setLabelFor(height.getId());
+        text(card, getString(R.string.settings_height), 16, true, theme.ink, 12).setLabelFor(height.getId());
         card.addView(height, lp(-1, -2, 0));
-        text(card, "Двойное касание вернёт стандартную высоту.", 14, false, theme.muted, 0);
-        text(card, "Выберите ГигаКлавиатуру, коснитесь поля ниже и проведите по буквам «п-р-и-в-е-т» одним движением. Когда отпустите палец, появится слово.", 14, false, theme.muted, 8);
+        text(card, getString(R.string.settings_height_hint), 14, false, theme.muted, 0);
+        text(card, getString(R.string.settings_demo_intro), 14, false, theme.muted, 8);
 
         EditText scratch = new EditText(this);
         scratch.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
@@ -484,7 +474,7 @@ public final class SetupActivity extends Activity {
         scratch.setPrivateImeOptions(PRIVATE_VOICE_DEMO);
         // Demo text is discarded when Activity is destroyed, not saved in a Bundle.
         scratch.setSaveEnabled(false);
-        scratch.setHint("Проверка свайпа и диктовки");
+        scratch.setHint(R.string.settings_demo_hint);
         scratch.setHintTextColor(theme.inputHint);
         scratch.setTextColor(theme.ink);
         scratch.setTextSize(16);
@@ -614,7 +604,7 @@ public final class SetupActivity extends Activity {
         LinearLayout card = card(content);
         LinearLayout head = row(card, 0);
         TextView title = new TextView(this);
-        title.setText("Словари");
+        title.setText(R.string.settings_dictionaries);
         title.setTextSize(18);
         title.setTextColor(theme.ink);
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
@@ -622,20 +612,21 @@ public final class SetupActivity extends Activity {
         head.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         dictBadge = pill();
         head.addView(dictBadge, new LinearLayout.LayoutParams(-2, -2));
-        text(card, "Свайп ищет слова в двух словарях: встроенном и личном. Оба работают без интернета, ничего не отправляют и не меняют раскладку.", 14, false, theme.muted, 6);
+        text(card, getString(R.string.settings_dictionaries_intro), 14, false, theme.muted, 6);
 
         LinearLayout builtIn = inset(card, 14);
-        text(builtIn, "Встроенный · около 434\u00A0000 слов", 15, true, theme.ink, 0);
-        text(builtIn, "Около 299\u00A0000 русских и 134\u00A0000 английских словоформ входят в приложение вместе с частотой. Частые слова выигрывают, когда жест подходит к нескольким. Редкие формы почти не мешают: они срабатывают только при точном жесте.", 14, false, theme.muted, 6);
+        text(builtIn, getString(R.string.settings_builtin_title), 15, true, theme.ink, 0);
+        text(builtIn, getString(R.string.settings_builtin_intro), 14, false, theme.muted, 6);
 
         LinearLayout personal = inset(card, 12);
-        text(personal, "Личный · до " + count(WordLexicon.CAP) + " слов на язык", 15, true, theme.ink, 0);
-        text(personal, "Сюда попадают слова, которые вы сохранили кнопкой «+ слово» или импортировали из файла. У них повышенный приоритет в свайпе. Русские и английские слова хранятся на телефоне отдельно и остаются после обновления приложения. В полях паролей и в приватных полях других приложений слова не предлагаются.", 14, false, theme.muted, 6);
+        text(personal, getString(R.string.settings_personal_title, WordLexicon.CAP), 15, true, theme.ink, 0);
+        text(personal, getString(R.string.settings_personal_intro), 14, false, theme.muted, 6);
         dictCounts = text(personal, "", 14, true, theme.tonalFg, 8);
 
         divider(card, 18);
-        text(card, "Резервная копия и импорт", 16, true, theme.ink, 14);
-        text(card, "Нужен файл .txt в UTF-8 с первой и последней строкой как в примере. В каждой строке: ru или en, Tab (табуляция), слово. По желанию добавьте ещё Tab и вес слова, число от 1 до " + count(WordLexicon.MAX_WEIGHT) + ". Без веса слову дают " + count(WordLexicon.MANUAL_WEIGHT) + ". Импорт добавляет слова и не удаляет сохранённые. Если слово уже есть, остаётся больший вес.", 14, false, theme.muted, 4);
+        text(card, getString(R.string.settings_backup), 16, true, theme.ink, 14);
+        text(card, getString(R.string.settings_backup_intro, WordLexicon.MAX_WEIGHT, WordLexicon.MANUAL_WEIGHT),
+            14, false, theme.muted, 4);
         TextView example = text(card, DictionaryBackup.HEADER + "\nru\tёлочка\nru\tнейросеть\t25000\nen\tkeyboard\n" + DictionaryBackup.END,
             13, false, theme.ink, 10);
         example.setTypeface(Typeface.MONOSPACE);
@@ -644,32 +635,31 @@ public final class SetupActivity extends Activity {
         example.setTextIsSelectable(true);
 
         LinearLayout actions = row(card, 4);
-        importButton = tonal(actions, "Импортировать", v -> pickDictionaryFile(IMPORT_DICTIONARY));
-        exportButton = tonal(actions, "Экспортировать", v -> pickDictionaryFile(EXPORT_DICTIONARY));
-        clearButton = button(card, "Очистить личный словарь", theme.card, theme.danger, theme.danger, v -> confirmDictionaryClear());
+        importButton = tonal(actions, getString(R.string.settings_import), v -> pickDictionaryFile(IMPORT_DICTIONARY));
+        exportButton = tonal(actions, getString(R.string.settings_export), v -> pickDictionaryFile(EXPORT_DICTIONARY));
+        clearButton = button(card, getString(R.string.settings_clear), theme.card, theme.danger, theme.danger, v -> confirmDictionaryClear());
 
-        dictionaryStatus = text(card, dictionaryMessage, 14, false, theme.ink, 12);
+        dictionaryStatus = text(card, "", 14, false, theme.ink, 12);
         dictionaryStatus.setBackground(rounded(theme.tonalBg, theme.tonalBg, 0, 12));
         dictionaryStatus.setPadding(dp(14), dp(10), dp(14), dp(10));
-        dictionaryStatus.setVisibility(dictionaryMessage.isEmpty() ? View.GONE : View.VISIBLE);
+        dictionaryStatus.setVisibility(View.GONE);
         dictionaryStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
     }
 
     private void buildGuideCard(LinearLayout content) {
         LinearLayout card = card(content);
-        heading(card, "Жесты и приватность", 0);
-        guideRow(card, "Диктовка", "Нажмите микрофон справа от пробела, говорите и нажмите его снова — или держите микрофон, пока говорите. За раз до "
-            + ModelSpec.MAX_SECONDS + " секунд. Кнопка «✕» в панели прерывает диктовку. Текст не отправляется сам.", 12);
+        heading(card, getString(R.string.settings_guide), 0);
+        guideRow(card, R.string.settings_guide_voice, getString(R.string.settings_guide_voice_body, ModelSpec.MAX_SECONDS), 12);
         divider(card, 12);
-        guideRow(card, "Буквы и регистр", "RU/EN меняет раскладку. Удержание «е» вводит «ё». Двойной пробел ставит точку. Двойной Shift включает и выключает Caps Lock. Удержание ⌫ удаляет символы или слова по настройке. Скольжение по пробелу двигает курсор.", 12);
+        guideRow(card, R.string.settings_guide_letters, getString(R.string.settings_guide_letters_body), 12);
         divider(card, 12);
-        guideRow(card, "Символы", "Удержите «123», проведите к знаку и отпустите. Кнопка «=\\<» в разделе «123» открывает вторую страницу символов.", 12);
+        guideRow(card, R.string.settings_guide_symbols, getString(R.string.settings_guide_symbols_body), 12);
         divider(card, 12);
-        guideRow(card, "Приватность", "Интернет нужен только для загрузки модели. Запись и текст не отправляются. В полях пароля микрофон выключен.", 12);
+        guideRow(card, R.string.settings_guide_privacy, getString(R.string.settings_guide_privacy_body), 12);
     }
 
-    private void guideRow(LinearLayout card, String title, String body, int topDp) {
-        text(card, title, 15, true, theme.ink, topDp);
+    private void guideRow(LinearLayout card, int title, String body, int topDp) {
+        text(card, getString(title), 15, true, theme.ink, topDp);
         text(card, body, 14, false, theme.muted, 4);
     }
 
@@ -678,59 +668,48 @@ public final class SetupActivity extends Activity {
         boolean permission = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
 
         if (modelReady) {
-            stylePill(modelPill, "Готова", theme.greenBg, theme.greenFg);
-            set(modelSub, "GigaAM v4 загружена. Диктовка работает без интернета.");
-        } else if (ModelStore.busy) {
-            stylePill(modelPill, "Загрузка", theme.amberBg, theme.amberFg);
-            set(modelSub, ModelStore.status);
+            stylePill(modelPill, getString(R.string.settings_model_ready), theme.greenBg, theme.greenFg);
+            set(modelSub, getString(R.string.settings_model_ready_hint));
         } else {
-            stylePill(modelPill, "Не скачана", theme.amberBg, theme.amberFg);
-            set(modelSub, ModelStore.status.isEmpty()
-                ? "Нужна один раз, около 242 МБ. Дальше диктовка работает офлайн."
-                : ModelStore.status);
+            stylePill(modelPill, getString(ModelStore.busy ? R.string.settings_downloading : R.string.settings_model_missing),
+                theme.amberBg, theme.amberFg);
+            SettingsText status = ModelStore.status;
+            set(modelSub, status == null ? getString(R.string.settings_model_missing_hint) : status.resolve(this));
         }
         modelButton.setVisibility(modelReady ? View.GONE : View.VISIBLE);
         enabledLook(modelButton, !ModelStore.busy && !modelReady);
 
         if (permission) {
-            stylePill(micPill, "Разрешён", theme.greenBg, theme.greenFg);
-            set(micSub, "Микрофон включается только по нажатию на клавишу.");
+            stylePill(micPill, getString(R.string.settings_mic_allowed), theme.greenBg, theme.greenFg);
+            set(micSub, getString(R.string.settings_mic_allowed_hint));
         } else {
-            stylePill(micPill, "Нужен доступ", theme.amberBg, theme.amberFg);
-            set(micSub, "Запись начинается только после нажатия на микрофон на клавиатуре.");
+            stylePill(micPill, getString(R.string.settings_mic_missing), theme.amberBg, theme.amberFg);
+            set(micSub, getString(R.string.settings_mic_missing_hint));
         }
         microphoneButton.setVisibility(permission ? View.GONE : View.VISIBLE);
 
         int keyboard = keyboardState();
         if (keyboard == 2) {
-            stylePill(imePill, "Активна", theme.greenBg, theme.greenFg);
-            set(imeSub, "ГигаКлавиатура сейчас основная.");
+            stylePill(imePill, getString(R.string.settings_ime_active), theme.greenBg, theme.greenFg);
+            set(imeSub, getString(R.string.settings_ime_active_hint));
             styleButton(imeSettingsButton, theme.tonalBg, theme.tonalBg, theme.tonalFg);
             styleButton(imePickButton, theme.tonalBg, theme.tonalBg, theme.tonalFg);
             imeSettingsButton.setVisibility(View.GONE);
         } else if (keyboard == 1) {
-            stylePill(imePill, "Не выбрана", theme.amberBg, theme.amberFg);
-            set(imeSub, "Клавиатура включена, но сейчас используется другая.");
+            stylePill(imePill, getString(R.string.settings_ime_inactive), theme.amberBg, theme.amberFg);
+            set(imeSub, getString(R.string.settings_ime_inactive_hint));
             styleButton(imePickButton, theme.accent, theme.accent, Color.WHITE);
             styleButton(imeSettingsButton, theme.tonalBg, theme.tonalBg, theme.tonalFg);
             imeSettingsButton.setVisibility(View.VISIBLE);
         } else {
-            stylePill(imePill, "Выключена", theme.amberBg, theme.amberFg);
-            set(imeSub, "Включите ГигаКлавиатуру в настройках Android, затем выберите её.");
+            stylePill(imePill, getString(R.string.settings_ime_disabled), theme.amberBg, theme.amberFg);
+            set(imeSub, getString(R.string.settings_ime_disabled_hint));
             styleButton(imeSettingsButton, theme.accent, theme.accent, Color.WHITE);
             styleButton(imePickButton, theme.tonalBg, theme.tonalBg, theme.tonalFg);
             imeSettingsButton.setVisibility(View.VISIBLE);
         }
 
-        if (swipeStatus != null) {
-            String status;
-            if (!SwipePrefs.enabled(this)) status = "Свайп выключен. Включите переключатель выше.";
-            else {
-                status = SwipeStatus.get();
-                if (status == null || status.isEmpty()) status = "Проведите по буквам в поле выше.";
-            }
-            set(swipeStatus, status);
-        }
+        set(swipeStatus, SwipePrefs.enabled(this) ? SwipeStatus.get(this) : getString(R.string.settings_swipe_disabled));
         updateDictionaryViews();
     }
 
@@ -741,26 +720,26 @@ public final class SetupActivity extends Activity {
         boolean loaded = ru != null && en != null;
         int r = loaded ? ru.size() : 0, e = loaded ? en.size() : 0;
         if (!loaded) {
-            stylePill(dictBadge, "Загрузка", theme.grayBg, theme.grayFg);
-            set(dictCounts, "Загружаю личный словарь…");
+            stylePill(dictBadge, getString(R.string.settings_loading), theme.grayBg, theme.grayFg);
+            set(dictCounts, getString(R.string.settings_personal_loading));
         } else if (r + e == 0) {
-            stylePill(dictBadge, "Личных нет", theme.grayBg, theme.grayFg);
-            set(dictCounts, "Пока пусто. Нажмите «+ слово» над клавишами или импортируйте файл.");
+            stylePill(dictBadge, getString(R.string.settings_personal_empty), theme.grayBg, theme.grayFg);
+            set(dictCounts, getString(R.string.settings_personal_empty_hint));
         } else {
-            stylePill(dictBadge, "Личных: " + count(r + e), theme.greenBg, theme.greenFg);
-            set(dictCounts, "Сейчас: русских " + count(r) + ", английских " + count(e) + ".");
+            stylePill(dictBadge, getString(R.string.settings_personal_total, r + e), theme.greenBg, theme.greenFg);
+            set(dictCounts, getString(R.string.settings_personal_counts, r, e));
         }
         enabledLook(importButton, !dictionaryBusy);
         enabledLook(exportButton, !dictionaryBusy && loaded);
         enabledLook(clearButton, !dictionaryBusy && loaded && r + e > 0);
         if (dictionaryStatus != null) {
-            set(dictionaryStatus, dictionaryMessage);
-            dictionaryStatus.setVisibility(dictionaryMessage.isEmpty() ? View.GONE : View.VISIBLE);
+            set(dictionaryStatus, dictionaryMessage == null ? "" : dictionaryMessage.resolve(this));
+            dictionaryStatus.setVisibility(dictionaryMessage == null ? View.GONE : View.VISIBLE);
         }
     }
 
-    private void dictionaryStatus(String message) {
-        dictionaryMessage = message;
+    private void dictionaryStatus(int resource, Object... args) {
+        dictionaryMessage = new SettingsText(resource, args);
         updateDictionaryViews();
     }
 
@@ -774,7 +753,7 @@ public final class SetupActivity extends Activity {
         try {
             startActivityForResult(picker, request);
         } catch (ActivityNotFoundException e) {
-            dictionaryStatus("Не удалось открыть выбор файлов. Проверьте, что приложение «Файлы» доступно.");
+            dictionaryStatus(R.string.settings_picker_missing);
         }
     }
 
@@ -783,12 +762,12 @@ public final class SetupActivity extends Activity {
         if ((request != IMPORT_DICTIONARY && request != EXPORT_DICTIONARY) || result != RESULT_OK || dictionaryBusy) return;
         Uri file = data == null ? null : data.getData();
         if (file == null || !ContentResolver.SCHEME_CONTENT.equals(file.getScheme())) {
-            dictionaryStatus("Не удалось открыть файл. Выберите файл ещё раз.");
+            dictionaryStatus(R.string.settings_file_invalid);
             return;
         }
         boolean export = request == EXPORT_DICTIONARY;
         dictionaryBusy = true;
-        dictionaryStatus(export ? "Экспорт словаря…" : "Импорт словаря…");
+        dictionaryStatus(export ? R.string.settings_exporting : R.string.settings_importing);
         new Thread(() -> {
             try {
                 if (export) {
@@ -797,7 +776,7 @@ public final class SetupActivity extends Activity {
                         if (output == null) throw new IOException();
                         snapshot.write(output);
                     }
-                    ui.post(() -> finishDictionaryOperation("Словарь сохранён в файл."));
+                    ui.post(() -> finishDictionaryOperation(R.string.settings_export_done));
                 } else {
                     DictionaryBackup incoming;
                     try (var input = getContentResolver().openInputStream(file)) {
@@ -805,21 +784,22 @@ public final class SetupActivity extends Activity {
                         incoming = DictionaryBackup.read(input);
                     }
                     int added = PersonalDictionary.mergeBlocking(SetupActivity.this, incoming);
-                    ui.post(() -> finishDictionaryOperation(added < 0
-                        ? "Словарь не изменён: максимум " + count(WordLexicon.CAP) + " слов на язык."
-                        : added == 0 ? "Новых слов в файле нет." : "Добавлено слов: " + count(added)));
+                    ui.post(() -> {
+                        if (added < 0) finishDictionaryOperation(R.string.settings_import_limit, WordLexicon.CAP);
+                        else if (added == 0) finishDictionaryOperation(R.string.settings_import_empty);
+                        else finishDictionaryOperation(R.string.settings_import_done, added);
+                    });
                 }
             } catch (IOException | SecurityException e) {
                 ui.post(() -> finishDictionaryOperation(export
-                    ? "Не удалось сохранить словарь. Выберите другое место для файла."
-                    : "Не удалось импортировать словарь. Выберите .txt из экспорта или проверьте формат по примеру выше."));
+                    ? R.string.settings_export_failed : R.string.settings_import_failed));
             }
         }, "dictionary-file").start();
     }
 
-    private void finishDictionaryOperation(String message) {
+    private void finishDictionaryOperation(int resource, Object... args) {
         dictionaryBusy = false;
-        dictionaryStatus(message);
+        dictionaryStatus(resource, args);
     }
 
     private void confirmDictionaryClear() {
@@ -827,23 +807,21 @@ public final class SetupActivity extends Activity {
         PersonalDictionary.LangLexicon ru = PersonalDictionary.wordsIfLoaded(true);
         PersonalDictionary.LangLexicon en = PersonalDictionary.wordsIfLoaded(false);
         if (ru == null || en == null) {
-            dictionaryStatus("Личный словарь ещё загружается. Повторите через секунду.");
+            dictionaryStatus(R.string.settings_clear_loading);
             return;
         }
         if (ru.isEmpty() && en.isEmpty()) {
-            dictionaryStatus("Личный словарь уже пуст.");
+            dictionaryStatus(R.string.settings_clear_empty);
             return;
         }
         new AlertDialog.Builder(this)
-            .setTitle("Очистить личный словарь?")
-            .setMessage("Удалятся сохранённые и импортированные слова: русских " + count(ru.size())
-                + ", английских " + count(en.size()) + ". Встроенный словарь не изменится. "
-                + "Вернуть личные слова можно только из файла экспорта.")
-            .setNegativeButton("Отмена", null)
-            .setPositiveButton("Очистить словарь", (dialog, which) -> {
+            .setTitle(R.string.settings_clear_title)
+            .setMessage(getString(R.string.settings_clear_body, ru.size(), en.size()))
+            .setNegativeButton(R.string.settings_cancel, null)
+            .setPositiveButton(R.string.settings_clear_action, (dialog, which) -> {
                 if (dictionaryBusy) return;
                 PersonalDictionary.clear(this);
-                dictionaryStatus("Личный словарь очищен.");
+                dictionaryStatus(R.string.settings_clear_done);
             })
             .show();
     }

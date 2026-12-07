@@ -681,18 +681,18 @@ public final class GigaKeyboard extends InputMethodService {
             }
         });
     }
-    private void swipeHint(String text) {
+    private void swipeHint(int message) {
         long now=SystemClock.uptimeMillis();
         if(now-lastSwipeHint<2800) return;
         lastSwipeHint=now;
-        Toast.makeText(this,text,Toast.LENGTH_SHORT).show();
+        Toast.makeText(this,message,Toast.LENGTH_SHORT).show();
     }
     private void commitSwipe(List<SwipeDecoder.Point> trace, Map<Character, SwipeDecoder.Point> centers) {
         final InputConnection target = getCurrentInputConnection();
         final EditorInfo editor = getCurrentInputEditorInfo();
         if (destroyed || symbols || !swipeEnabled) return;
         if (target == null || !canTypeSmart(editor)) {
-            SwipeStatus.set("Жест получен, но это поле не принимает свайп.");
+            SwipeStatus.set(this,R.string.settings_swipe_unsupported);
             return;
         }
         clearSpace(); clearAutoSpace(); clearChoices(); shiftLatch.breakTapSequence();
@@ -706,7 +706,7 @@ public final class GigaKeyboard extends InputMethodService {
         final PersonalDictionary.LangLexicon loadedPersonal=allowPersonal
             ? PersonalDictionary.wordsIfLoaded(ru)
             : PersonalDictionary.LangLexicon.EMPTY;
-        SwipeStatus.set(lang + ": жест получен (" + samples + " точек), ищу слово…");
+        SwipeStatus.set(this,R.string.settings_swipe_searching,lang,samples);
         SwipeTemplate warm=swipeCache.get(ru ? 0 : 1);
         if(warm!=null && layout.equals(warm.geometry) && loadedPersonal!=null
                 && warm.decoder.isPrepared(loadedPersonal.base,loadedPersonal.added)) {
@@ -740,14 +740,12 @@ public final class GigaKeyboard extends InputMethodService {
             SwipeStatus.trace("commit cancelled: destroyed="+destroyed+" generation="+(ticket==editGeneration)+
                 " sameConnection="+(target==getCurrentInputConnection())+" sameEditor="+(editor==getCurrentInputEditorInfo())+
                 " visible="+isInputViewShown());
-            if(pendingSwipe==0) SwipeStatus.set("Жест отменён: активное поле или позиция ввода изменились.");
+            if(pendingSwipe==0) SwipeStatus.set(this,R.string.settings_swipe_cancelled);
             return;
         }
-        String detail=language + " · " + samples + " точек. ";
         if(candidates.length==0) {
-            SwipeStatus.set(detail + (error ? "Не удалось загрузить встроенный словарь." : "Жест получен, подходящего слова нет."));
-            swipeHint(error ? "Не удалось открыть словарь свайпа" :
-                "Слово не распознано. Веди от буквы к букве без отрыва.");
+            SwipeStatus.set(this,error ? R.string.settings_swipe_load_failed : R.string.settings_swipe_no_match,language,samples);
+            swipeHint(error ? R.string.swipe_hint_load_failed : R.string.swipe_hint_no_match);
             return;
         }
         String[] words=candidates.clone();
@@ -758,12 +756,12 @@ public final class GigaKeyboard extends InputMethodService {
         int pos=cursor<0 ? -1 : cursor+prefix.length()+word.length()+1;
         if(target.commitText(prefix+word+" ",1)) {
             autoSpaceTarget=target; expectedAutoSpaceCursor=pos; shiftLatch.typed();
-            SwipeStatus.set(detail + "Слово вставлено.");
+            SwipeStatus.set(this,R.string.settings_swipe_inserted,language,samples);
             refreshCaps();
             showChoices(new SwipeChoices(target,editor,words,pos<0 ? -1 : pos-word.length()-1,pos));
         } else {
-            SwipeStatus.set(detail + "Слово найдено, но приложение не приняло вставку.");
-            swipeHint("Это поле не приняло слово");
+            SwipeStatus.set(this,R.string.settings_swipe_rejected,language,samples);
+            swipeHint(R.string.swipe_hint_rejected);
         }
     }
     private static String caseWord(String word,boolean capital,boolean allCaps) {

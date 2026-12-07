@@ -250,7 +250,7 @@ final class SwipeBoard extends LinearLayout {
             if (!captured && crossed) {
                 captured=true; swiping=true;
                 cancelHoldTimer();
-                SwipeStatus.set("Жест захвачен. Отпусти палец на последней букве.");
+                SwipeStatus.set(getContext(), R.string.settings_swipe_captured);
                 cancelChild(e);
                 if(getParent()!=null) getParent().requestDisallowInterceptTouchEvent(true);
             }
@@ -269,7 +269,7 @@ final class SwipeBoard extends LinearLayout {
         }
         if (action==MotionEvent.ACTION_UP) {
             SwipeStatus.trace("uncaptured up: samples="+points.size());
-            if(points.size()>2) SwipeStatus.set("Движение было, но оно не перешло на другую буквенную клавишу.");
+            if(points.size()>2) SwipeStatus.set(getContext(), R.string.settings_swipe_uncaptured);
             cancelTrace();
         }
         return super.dispatchTouchEvent(e);
