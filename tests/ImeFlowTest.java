@@ -29,7 +29,7 @@ public final class ImeFlowTest extends Instrumentation {
     private static final String PASTE = "Вставить из буфера", NEXT_WORD = "Следующее слово: ";
     private UiAutomation ui;
     private FixtureActivity app;
-    private boolean holds, symbols, choices, comma, suggestions, autocorrect;
+    private boolean holds, symbols, choices, comma, suggestions, autocorrect, learning;
     private boolean nextWordsOff;
     private String acMode;
     private EditText field;
@@ -40,6 +40,7 @@ public final class ImeFlowTest extends Instrumentation {
         comma=args!=null && "comma".equals(args.getString("suite"));
         suggestions=args!=null && "suggestions".equals(args.getString("suite"));
         autocorrect=args!=null && "autocorrect".equals(args.getString("suite"));
+        learning=args!=null && "learning".equals(args.getString("suite"));
         acMode=args!=null && args.getString("mode")!=null ? args.getString("mode") : "on";
         nextWordsOff=args!=null && "off".equals(args.getString("nextWords")); start();
     }
@@ -68,11 +69,11 @@ public final class ImeFlowTest extends Instrumentation {
                 return;
             }
             if(choices) {
-                focus(app.normal);
+                resetAndFocus(app.normal);
                 testIdleLamp();
                 focus(app.privateText);
                 testChoices();
-                out.putString("stream","\nPASS: visible idle LED, three ranked slots, alternative replaces only the last swipe word.\n");
+                out.putString("stream","\nPASS: idle LED, three ranked slots, Russian ambiguous and exact swipes, alternative replaces only the last word.\n");
                 finish(-1,out); return;
             }
             if(comma) {
@@ -85,6 +86,10 @@ public final class ImeFlowTest extends Instrumentation {
                 out.putString("stream",nextWordsOff
                     ? "\nPASS: next words disabled; swipe and clipboard still work.\n"
                     : "\nPASS: RU/EN next words, Russian fallback, English texting continuation and capital I, live clipboard filtering and explicit selection paste, private editors and stale cursor/editor isolation.\n");
+                finish(-1,out); return;
+            }
+            if(learning) {
+                out.putString("stream",testLearning());
                 finish(-1,out); return;
             }
             if(autocorrect) {
@@ -309,6 +314,20 @@ public final class ImeFlowTest extends Instrumentation {
         String replacement=left.getText().toString();
         if(!left.performAction(AccessibilityNodeInfo.ACTION_CLICK)) throw new AssertionError("Alternative not clickable");
         expect(replacement+" ");
+
+        clear();
+        Rect start=find("н"), e=find("е"), k=find("к");
+        // A curved swipe ending just past the midpoint of е and к.
+        int x=Math.round(e.exactCenterX()+0.55f*(k.exactCenterX()-e.exactCenterX()));
+        int y=e.centerY();
+        int mx=(x+start.centerX())/2, my=(y+start.centerY())/2+Math.round(.30f*e.height());
+        gesture(new Rect[]{start, new Rect(mx,my,mx,my), new Rect(x,y,x,y)},220);
+        expect("не ");
+        tap("Второй вариант: нек");
+        expect("нек ");
+        clear();
+        glide("нек");
+        expect("нек ");
     }
     private void testComma() {
         focus(app.normal);
@@ -510,12 +529,25 @@ public final class ImeFlowTest extends Instrumentation {
         }
         return best;
     }
-    private void setSetupSwitch(boolean wantChecked, String... labels) {
+    private void openSetup() {
         Intent i = new Intent();
         i.setClassName("com.dot.gigamin.preview", "com.dot.gigaime.SetupActivity");
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         getTargetContext().startActivity(i);
         SystemClock.sleep(1000);
+    }
+    private void returnToFixture() {
+        Intent back = new Intent(getTargetContext(), FixtureActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+        getTargetContext().startActivity(back);
+        SystemClock.sleep(700);
+    }
+    private void scrollSettings() {
+        gesture(new Rect[]{new Rect(540,1600,540,1600), new Rect(540,700,540,700)}, 220);
+        SystemClock.sleep(350);
+    }
+    private void setSetupSwitch(boolean wantChecked, String... labels) {
+        openSetup();
         for(int s=0; s<10; s++) {
             AccessibilityNodeInfo label = findAnyWindowNode(labels);
             if(label != null) {
@@ -529,16 +561,11 @@ public final class ImeFlowTest extends Instrumentation {
                         }
                         SystemClock.sleep(450);
                     }
-                    Intent back = new Intent(getTargetContext(), FixtureActivity.class)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
-                    getTargetContext().startActivity(back);
-                    SystemClock.sleep(700);
+                    returnToFixture();
                     return;
                 }
             }
-            // Scroll SetupActivity down
-            gesture(new Rect[]{new Rect(540,1600,540,1600), new Rect(540,700,540,700)}, 220);
-            SystemClock.sleep(350);
+            scrollSettings();
         }
         throw new AssertionError("SetupActivity Switch not found: " + String.join("/", labels));
     }
@@ -554,6 +581,95 @@ public final class ImeFlowTest extends Instrumentation {
         runOnMainSync(() -> target.getLocationOnScreen(loc));
         gesture(new Rect[]{new Rect(loc[0] + 40, loc[1] + 20, loc[0] + 40, loc[1] + 20)}, 40);
         SystemClock.sleep(500);
+    }
+    private int savedCount(String... labels) {
+        for (int i=0; i<10; i++) {
+            AccessibilityNodeInfo value=findAnyWindowNode(labels);
+            if (value!=null) return Integer.parseInt(value.getText().toString().replaceAll("[^0-9]",""));
+            scrollSettings();
+        }
+        throw new AssertionError("Missing saved sample count: "+String.join("/",labels));
+    }
+    private int[] learningCounts() {
+        setSetupSwitch(false, "Автокоррекция", "Autocorrect");
+        openSetup();
+        try {
+            return new int[]{savedCount("Сохранено нажатий", "Saved taps"),
+                savedCount("Сохранено свайпов", "Saved swipes")};
+        } finally { returnToFixture(); }
+    }
+    private void learningSample(EditText editor, boolean swipe, boolean moveCursor) {
+        resetAndFocus(editor);
+        if ("EN".contentEquals(findNode("EN","RU").getText())) tap("EN");
+        setText("тест"); touchKey("Пробел");
+        if (swipe) glide("привет");
+        else {
+            // TextView can acknowledge the letters and the delimiter in a single cursor update.
+            runOnMainSync(editor::beginBatchEdit);
+            try { touchWord("мама"); touchKey("Пробел"); }
+            finally { runOnMainSync(editor::endBatchEdit); }
+        }
+        expect(swipe ? "тест привет " : "тест мама ");
+        if (moveCursor) {
+            // Return to the *start* of the committed word, including for a swipe.
+            runOnMainSync(() -> field.setSelection(5));
+            SystemClock.sleep(250);
+        }
+        touchWord("а");
+    }
+    private void correctNeighbor() {
+        resetAndFocus(app.normal);
+        setText("тест"); touchKey("Пробел");
+        Rect key=find("к");
+        int x=key.centerX()+Math.round(key.width()*0.37f), y=key.centerY();
+        gesture(new Rect[]{new Rect(x,y,x,y)},40);
+        touchKey("Удалить"); touchWord("е"); touchKey("Пробел");
+        expect("тест е ");
+    }
+    private String testLearning() {
+        try {
+            setSetupSwitch(true, "Автокоррекция", "Autocorrect");
+            setSetupSwitch(true, "Адаптивное касание", "Adaptive touch");
+            learningSample(app.normal,false,false);
+            learningSample(app.normal,true,false);
+            int[] initial=learningCounts();
+
+            correctNeighbor();
+            learningSample(app.normal,true,false);
+            int[] disabled=learningCounts();
+
+            setSetupSwitch(true, "Автокоррекция", "Autocorrect");
+            setSetupSwitch(false, "Адаптивное касание", "Adaptive touch");
+            correctNeighbor();
+            learningSample(app.normal,true,false);
+            int[] childOff=learningCounts();
+
+            setSetupSwitch(true, "Автокоррекция", "Autocorrect");
+            setSetupSwitch(true, "Адаптивное касание", "Adaptive touch");
+            learningSample(app.privateText,false,false);
+            learningSample(app.privateText,true,false);
+            learningSample(app.normal,false,true);
+            learningSample(app.normal,true,true);
+            int[] moved=learningCounts();
+
+            setSetupSwitch(true, "Автокоррекция", "Autocorrect");
+            learningSample(app.normal,false,false);
+            learningSample(app.normal,true,false);
+            correctNeighbor();
+            int[] resumed=learningCounts();
+            String counts="taps/swipes: "+java.util.Arrays.toString(initial)+" -> off "
+                +java.util.Arrays.toString(disabled)+" -> adaptation off "+java.util.Arrays.toString(childOff)
+                +" -> private/cursor "+java.util.Arrays.toString(moved)
+                +" -> resumed "+java.util.Arrays.toString(resumed);
+            if (!java.util.Arrays.equals(initial,disabled) || !java.util.Arrays.equals(disabled,childOff)
+                    || !java.util.Arrays.equals(childOff,moved) || resumed[0]!=moved[0]+5 || resumed[1]!=moved[1]+1)
+                throw new AssertionError(counts);
+            return "\nPASS: "+counts+"\n";
+        } finally {
+            setSetupSwitch(true, "Автокоррекция", "Autocorrect");
+            setSetupSwitch(false, "Адаптивное касание", "Adaptive touch");
+            setSetupSwitch(false, "Автокоррекция", "Autocorrect");
+        }
     }
     private void testAutocorrect(String mode) {
         try {

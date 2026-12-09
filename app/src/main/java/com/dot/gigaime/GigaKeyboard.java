@@ -153,6 +153,9 @@ public final class GigaKeyboard extends InputMethodService {
     private AdaptiveSwipeModel adaptiveSwipeModel = new AdaptiveSwipeModel();
     private AdaptiveSwipeLabels adaptiveSwipeLabels = new AdaptiveSwipeLabels(adaptiveSwipeModel);
     private boolean adaptiveSwipeLoaded;
+    // Some editors delay or coalesce cursor acknowledgements. Bound pending edits for silent editors.
+    private static final int MAX_ADAPTIVE_CURSOR_ECHOES = 64;
+    private final ArrayList<Integer> adaptiveCursorEchoes = new ArrayList<>();
     private SwipeBoard.BoardGeometry currentBoardGeometry;
     private TouchPlane currentTouchPlane;
     private SpatialDecoder.KeyGrid baselineKeyGrid, effectiveKeyGrid;
@@ -469,8 +472,6 @@ public final class GigaKeyboard extends InputMethodService {
             @Override public long repeatDelete(int index) { return repeatDeleteImpl(index); }
             @Override public void moveCursor(int dir) {
                 clearAutocorrectTransient(true);
-                adaptiveLabels.onCursorMove();
-                adaptiveSwipeLabels.onCursorMove();
                 edited();
                 sendDownUpKeyEvents(dir<0 ? KeyEvent.KEYCODE_DPAD_LEFT : KeyEvent.KEYCODE_DPAD_RIGHT);
                 if(root!=null) root.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
@@ -668,14 +669,15 @@ public final class GigaKeyboard extends InputMethodService {
         autocorrectEnabled = SwipePrefs.autocorrect(this);
         autoYoEnabled = SwipePrefs.autoYo(this);
         retroactiveEnabled = SwipePrefs.retroactiveRepair(this);
-        adaptiveTouchEnabled = SwipePrefs.adaptiveTouch(this);
+        boolean enableAdaptation = autocorrectEnabled && SwipePrefs.adaptiveTouch(this);
+        if (adaptiveTouchEnabled && !enableAdaptation) flushAdaptiveStore();
+        adaptiveTouchEnabled = enableAdaptation;
         int gen = SwipePrefs.adaptiveTouchResetGen(this);
         if (gen != adaptiveResetGen) {
             adaptiveResetGen = gen;
             adaptiveModel.reset();
-            adaptiveLabels.clear();
             adaptiveSwipeModel.reset();
-            adaptiveSwipeLabels.clear();
+            clearAdaptiveInput();
             publishAdaptiveSummaries();
             rebuildKeyGrids();
         }
@@ -704,18 +706,48 @@ public final class GigaKeyboard extends InputMethodService {
                 });
             });
         }
-        if (!autocorrectEnabled || !adaptiveTouchEnabled) {
-            adaptiveSwipeLabels.clear();
-        }
         if (!autocorrectEnabled) {
             clearAutocorrectTransient(true);
             clearChoices();
-        }
+        } else if (!adaptiveTouchEnabled) clearAdaptiveInput();
         rebuildKeyGrids();
     }
 
-    private boolean adaptiveSwipeActive(EditorInfo editor) {
-        return autocorrectEnabled && adaptiveTouchEnabled && canOffer(editor);
+    private boolean canAdapt(EditorInfo editor) {
+        return adaptiveTouchEnabled && canOffer(editor);
+    }
+
+    private void clearAdaptiveInput() {
+        adaptiveCursorEchoes.clear();
+        adaptiveLabels.clear();
+        adaptiveSwipeLabels.clear();
+    }
+
+    private boolean expectAdaptiveEdit(int delta) {
+        int pending = adaptiveCursorEchoes.size();
+        if (pending >= MAX_ADAPTIVE_CURSOR_ECHOES) {
+            // Resume once the editor reports a position or a new input session starts.
+            adaptiveLabels.clear();
+            adaptiveSwipeLabels.clear();
+            return false;
+        }
+        int from = pending == 0 ? cursor : adaptiveCursorEchoes.get(pending - 1);
+        if (from < 0 || from + delta < 0) {
+            clearAdaptiveInput();
+            return false;
+        }
+        if (delta != 0) adaptiveCursorEchoes.add(from + delta);
+        return true;
+    }
+
+    private void updateAdaptiveSelection(int oldStart, int oldEnd, int newStart, int newEnd) {
+        int last = newStart >= 0 && newStart == newEnd ? adaptiveCursorEchoes.lastIndexOf(newStart) : -1;
+        if (last >= 0) {
+            // An insertion followed by backspace can revisit a position in the same batch.
+            adaptiveCursorEchoes.subList(0, last + 1).clear();
+        } else if (newStart < 0 || newStart != newEnd || oldStart != newStart || oldEnd != newEnd) {
+            clearAdaptiveInput();
+        }
     }
 
     private AdaptiveTouchModel activeAdaptiveModel() { return adaptiveModel; }
@@ -783,6 +815,7 @@ public final class GigaKeyboard extends InputMethodService {
         }
         TouchPlane nextPlane = TouchPlane.fromCaps(sig, geom.letters, rects, geom.keyRows);
         if (currentTouchPlane == null || currentTouchPlane.geometryKey != nextPlane.geometryKey) {
+            adaptiveCursorEchoes.clear();
             adaptiveLabels.onGeometryChange(nextPlane.geometryKey);
             adaptiveSwipeLabels.onGeometryChange(nextPlane.geometryKey);
         }
@@ -838,7 +871,7 @@ public final class GigaKeyboard extends InputMethodService {
             prevFinishedEditor = null;
             prevFinishedAt = 0L;
             prevFinishedEndPos = -1;
-            adaptiveSwipeLabels.clear();
+            clearAdaptiveInput();
             autocorrect.state(true).clearTransient();
             autocorrect.state(false).clearTransient();
         }
@@ -971,9 +1004,9 @@ public final class GigaKeyboard extends InputMethodService {
             tapBuffer.clear();
         }
 
-        if (adaptiveTouchEnabled && currentTouchPlane != null) {
+        if (adaptiveTouchEnabled && currentTouchPlane != null && expectAdaptiveEdit(1)) {
             long nowMs = SystemClock.uptimeMillis();
-            if (adaptiveSwipeActive(e) && adaptiveSwipeLabels.hasPending()
+            if (adaptiveSwipeLabels.hasPending()
                     && adaptiveSwipeLabels.confirmPending(currentTouchPlane, nowMs)) {
                 flushAdaptiveStore();
             }
@@ -1299,13 +1332,14 @@ public final class GigaKeyboard extends InputMethodService {
             : null;
 
         // Notify AdaptiveTouch labels
-        if (adaptiveTouchEnabled && currentTouchPlane != null) {
+        if (adaptiveTouchEnabled && currentTouchPlane != null && endAfter >= 0 && beforePos >= 0
+                && expectAdaptiveEdit(endAfter - beforePos)) {
             TypingModel tm = autocorrect.model(ru);
             boolean known = tm != null && (tm.isKnownWord(committedWord.toLowerCase(Locale.ROOT))
                 || SpatialDecoder.personalContains(pBase, pAdded, committedWord.toLowerCase(Locale.ROOT)));
             adaptiveLabels.onWordCommitted(currentTouchPlane, committedWord, known, didReplace, now);
             flushAdaptiveStore();
-        }
+        } else clearAdaptiveInput();
 
         // Stage 2: Retroactive t-1 repair using committedWord as right context
         boolean appliedRetro = false;
@@ -1385,6 +1419,11 @@ public final class GigaKeyboard extends InputMethodService {
         } finally { c.endBatchEdit(); }
         prevFinished = null;
         if (!ok) return false;
+        if (adaptiveTouchEnabled) {
+            adaptiveLabels.clear();
+            adaptiveSwipeLabels.clear();
+            expectAdaptiveEdit(repairedFull.length() - span);
+        }
 
         int newEnd = endAfterCur < 0 ? -1 : endAfterCur - span + repairedFull.length();
         RetroactiveRepair.UndoUnit unit = new RetroactiveRepair.UndoUnit(
@@ -1557,7 +1596,7 @@ public final class GigaKeyboard extends InputMethodService {
         final SwipeBoard.BoardGeometry swipeGeom = currentBoardGeometry;
         final double swipeScale = (swipeGeom != null && swipeGeom.boardWidth > 0) ? (10.0 / swipeGeom.boardWidth) : 0.0;
         final List<SwipeDecoder.Point> rawTrace = trace;
-        final List<SwipeDecoder.Point> decodeTrace = (adaptiveSwipeActive(editor) && swipePlane != null && swipeScale > 0.0)
+        final List<SwipeDecoder.Point> decodeTrace = (canAdapt(editor) && swipePlane != null && swipeScale > 0.0)
             ? adaptiveSwipeModel.rectifyTrace(swipePlane, swipeScale, rawTrace)
             : rawTrace;
         SwipeStatus.set(this,R.string.settings_swipe_searching,lang,samples);
@@ -1622,6 +1661,8 @@ public final class GigaKeyboard extends InputMethodService {
         String prefix=before.length()!=0 && Character.isLetterOrDigit(before.charAt(0)) ? " " : "";
         int pos=cursor<0 ? -1 : cursor+prefix.length()+word.length()+1;
         if(target.commitText(prefix+word+" ",1)) {
+            boolean learnSwipe = canAdapt(editor) && swipePlane != null && swipeScale > 0.0
+                && expectAdaptiveEdit(prefix.length() + word.length() + 1);
             autoSpaceTarget=target; expectedAutoSpaceCursor=pos; shiftLatch.typed();
             SwipeStatus.set(this,R.string.settings_swipe_inserted,language,samples);
             refreshCaps();
@@ -1636,10 +1677,7 @@ public final class GigaKeyboard extends InputMethodService {
                     expectedAutoSpaceCursor = pos;
                 }
             }
-            if (retroApplied) {
-                adaptiveSwipeLabels.onRetroactiveMutation();
-            }
-            if (adaptiveSwipeActive(editor) && swipePlane != null && swipeScale > 0.0) {
+            if (learnSwipe) {
                 if (adaptiveSwipeLabels.onSwipeCommitted(swipePlane, swipeScale, rawTrace, word, now)) {
                     flushAdaptiveStore();
                 }
@@ -1801,7 +1839,7 @@ public final class GigaKeyboard extends InputMethodService {
             autoSpaceTarget=target;
             expectedAutoSpaceCursor=live.position+text.length();
         }
-        if (adaptiveSwipeActive(editor) && currentTouchPlane != null && adaptiveSwipeLabels.hasPending()
+        if (canAdapt(editor) && currentTouchPlane != null && adaptiveSwipeLabels.hasPending()
                 && adaptiveSwipeLabels.confirmPending(currentTouchPlane, SystemClock.uptimeMillis())) {
             flushAdaptiveStore();
         }
@@ -1952,7 +1990,7 @@ public final class GigaKeyboard extends InputMethodService {
                 } else c.setSelection(end,end);
             }
         } finally { c.endBatchEdit(); }
-        if (replaced && adaptiveSwipeActive(choices.editor) && currentTouchPlane != null) {
+        if (replaced && canAdapt(choices.editor) && currentTouchPlane != null) {
             if (adaptiveSwipeLabels.onAlternativePicked(currentTouchPlane, choices.words[index], SystemClock.uptimeMillis())) {
                 flushAdaptiveStore();
             }
@@ -2030,13 +2068,14 @@ public final class GigaKeyboard extends InputMethodService {
             if (hadActiveTap && singleCharDeleted) {
                 tapBuffer.popLast();
                 if (tapBuffer.expectedEnd > 0) tapBuffer.expectedEnd--;
-                if (adaptiveTouchEnabled) adaptiveLabels.onBackspace(SystemClock.uptimeMillis());
             } else {
                 tapBuffer.clear();
                 prevTapWord = null;
                 prevFinished = null;
-                if (adaptiveTouchEnabled) adaptiveLabels.onBackspace(SystemClock.uptimeMillis());
             }
+            if (singleCharDeleted && canAdapt(e) && expectAdaptiveEdit(-1))
+                adaptiveLabels.onBackspace(SystemClock.uptimeMillis());
+            else clearAdaptiveInput();
         }
         refreshCaps();
         if (deleted) {
@@ -2235,15 +2274,13 @@ public final class GigaKeyboard extends InputMethodService {
                                             int candidatesStart, int candidatesEnd) {
         super.onUpdateSelection(oldStart, oldEnd, newStart, newEnd, candidatesStart, candidatesEnd);
         cursor = newStart == newEnd ? newStart : -1;
+        if (adaptiveTouchEnabled) updateAdaptiveSelection(oldStart,oldEnd,newStart,newEnd);
         if(offer!=null && (cursor<0 || !stillCurrent(offer))) clearChoices();
         boolean isPreRetroEcho = liveRetroUndo != null && liveRetroUndo.preRetroEnd >= 0
             && cursor == liveRetroUndo.preRetroEnd;
         SwipeChoices candidates=currentChoices;
         if(candidates!=null && candidates.end>=0 && cursor!=candidates.end && cursor!=candidates.start && !isPreRetroEcho) {
             clearChoices();
-            adaptiveSwipeLabels.onCursorMove();
-        } else if (cursor < 0) {
-            adaptiveSwipeLabels.onCursorMove();
         }
         if(undo!=null && undo.expectedEnd>=0 && cursor!=undo.expectedEnd) clearChoices();
         if (!tapBuffer.isEmpty() && (cursor < 0 || (tapBuffer.expectedEnd >= 0 && cursor != tapBuffer.expectedEnd))) {
