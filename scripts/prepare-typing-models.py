@@ -1,0 +1,1669 @@
+#!/usr/bin/env python3
+"""Build offline typing models (HXTM v3, HXVB v1, HXTR v1, capitals, ru.yo,
+never-suggest.tsv, SHA256SUMS) and held-out Tatoeba evaluation sets for RU & EN.
+
+Usage:
+    python3 scripts/prepare-typing-models.py /Users/maksimnikolaev/.cache/gigakb-nw
+    python3 scripts/prepare-typing-models.py /Users/maksimnikolaev/.cache/gigakb-nw --download
+    python3 scripts/prepare-typing-models.py /Users/maksimnikolaev/.cache/gigakb-nw --check
+"""
+import argparse
+import bz2
+import collections
+import gc
+import gzip
+import hashlib
+import io
+import math
+import re
+import struct
+import sys
+import tarfile
+import urllib.request
+import zlib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DICT_DIR = ROOT / "app/src/main/assets/dictionaries"
+OUT_DIR = ROOT / "app/src/main/assets/typing"
+GATE_DIR = ROOT / "tests/typing-gate"
+
+LEIPZIG = "https://downloads.wortschatz-leipzig.de/corpora/"
+EYO_BASE = (
+    "https://raw.githubusercontent.com/e2yo/eyo-kernel/"
+    "95577dfb33127956d1f5bd70d898e2af0df8cd97/dictionary/"
+)
+
+SOURCES = {
+    "rus_sentences.tsv.bz2": (
+        "https://downloads.tatoeba.org/exports/per_language/rus/rus_sentences.tsv.bz2",
+        "217c6483d243b99b076c36f2dbbd4f9b879ae4a73b8ccfe4b93bf377c1d01ffc",
+    ),
+    "eng_sentences.tsv.bz2": (
+        "https://downloads.tatoeba.org/exports/per_language/eng/eng_sentences.tsv.bz2",
+        "06f0fe7ea94fb93fda0d5d75822890cfd0e7160ae5f535c6b8fea7e2c04db1fd",
+    ),
+    "rus-ru_web-public_2019_1M.tar.gz": (
+        LEIPZIG + "rus-ru_web-public_2019_1M.tar.gz",
+        "e506259846b8738731af4d26287bb7ff7516193884446b4b24c82d0dea8964cd",
+    ),
+    "rus_news_2023_1M.tar.gz": (
+        LEIPZIG + "rus_news_2023_1M.tar.gz",
+        "9e09e5298f4a2a2dffed14d00478bbe61f02e53647986150879520c877e8f76d",
+    ),
+    "rus_wikipedia_2021_1M.tar.gz": (
+        LEIPZIG + "rus_wikipedia_2021_1M.tar.gz",
+        "f87d687024ccf3b586aa8b666f2928a369aae9064bfc3b22149087e79ec7ab5b",
+    ),
+    "eng-com_web-public_2018_1M.tar.gz": (
+        LEIPZIG + "eng-com_web-public_2018_1M.tar.gz",
+        "de8849fe30c7d5bf3502f620093232f4dceca10a6ac19a9ad49f474b62df0a5f",
+    ),
+    "eng_news_2023_1M.tar.gz": (
+        LEIPZIG + "eng_news_2023_1M.tar.gz",
+        "c8a5a5e72897aa5e367b0319c1884831c02aaf29bf81342de31ca1b1cc8f3e4c",
+    ),
+    "eng_wikipedia_2016_1M.tar.gz": (
+        LEIPZIG + "eng_wikipedia_2016_1M.tar.gz",
+        "42cc4e689b93a320151fa4378572db9d6c5a5eee6e13c966fdefe77954d6596d",
+    ),
+    "ldnoobw-en.txt": (
+        "https://raw.githubusercontent.com/LDNOOBW/"
+        "List-of-Dirty-Naughty-Obscene-and-Otherwise-Bad-Words/"
+        "5faf2ba42d7b1c0977169ec3611df25a3c08eb13/en",
+        "af851ecef1d5f212caba17339b12ac39cc2fef7d78c74876f67237644fcee8bd",
+    ),
+    "eyo-safe.txt": (
+        EYO_BASE + "safe.txt",
+        "11fc6d9c3cc6d0fff6a21cd642fa6aecbf3f9eb784f84ccd78141f32e51e0693",
+    ),
+    "eyo-not-safe.txt": (
+        EYO_BASE + "not_safe.txt",
+        "1c7e62e91a8cf1d619442b1705b47f405f9f3625ef346f8b29306271ac2d8cfe",
+    ),
+    "russian-words.txt": (
+        "https://raw.githubusercontent.com/danakt/russian-words/"
+        "d68c007fe9260d2d40ce413f13f77335c5af1e62/russian.txt",
+        "ba83a6c3b175e0a2258c775bd0d375aebdb005512bbb03bf85d43181a4786bf8",
+    ),
+}
+
+CORPORA = {
+    "ru": {
+        "tatoeba": "rus_sentences.tsv.bz2",
+        "web": "rus-ru_web-public_2019_1M.tar.gz",
+        "news": "rus_news_2023_1M.tar.gz",
+        "wiki": "rus_wikipedia_2021_1M.tar.gz",
+    },
+    "en": {
+        "tatoeba": "eng_sentences.tsv.bz2",
+        "web": "eng-com_web-public_2018_1M.tar.gz",
+        "news": "eng_news_2023_1M.tar.gz",
+        "wiki": "eng_wikipedia_2016_1M.tar.gz",
+    },
+}
+
+WEIGHTS = {"tatoeba": 1.0, "web": 1.0, "news": 0.45, "wiki": 0.45}
+EDITED_CORPORA = frozenset({"tatoeba", "news", "wiki"})
+
+# Binary model budgets
+HEXTM_MAX_WORDS = {"ru": 160_000, "en": 120_000}
+HEXTM_MAX_BYTES = {"ru": 4_000_000, "en": 3_400_000}
+HXTR_MAX_TRIGRAMS = {"ru": 300_000, "en": 220_000}
+VALIDB_MAX_BYTES = {"ru": 2_450_000, "en": 1_200_000}
+VALIDB_MAX_WORDS = {"ru": 850_000, "en": 250_000}
+HELDOUT_COUNT = 2_000
+
+WORD = {
+    "ru": re.compile(r"[а-яё]+(?:-[а-яё]+)*"),
+    "en": re.compile(r"[a-z]+(?:'[a-z]+)*"),
+}
+SINGLE = {"ru": set("авиксуоя"), "en": {"a", "i"}}
+JOIN = set("-'’")
+SKIP_QUOTES = set("\"'«»“”„()[]")
+SENTENCE_END = set(".!?…")
+CAP_BREAK = set(".!?…:;—–-\"'«»“”„()[]")
+
+HELDOUT_ALLOWED_CHARS = {
+    "ru": re.compile(r"^[А-Яа-яЁё ,.;:!?—–\-«»\"()…]+$"),
+    "en": re.compile(r"^[A-Za-z ,.;:!?—–\-'\"()…]+$"),
+}
+
+# Offensive word filter (consistent with scripts/prepare-next-words.py, with -хую adjective guards)
+RU_TABOO = re.compile(
+    r"пизд|ху[йеяюи]|^(?:за|на|от|вы|по|у|до|раз|при|про|об|под|из|съ|отъ|подъ|въ|долбо|ъ)?ъ?[её]б(?:[аеилнутё]|$)"
+    r"|^бля|^муд(?:ак|ил|о[хзв]|еб)|^пид[оа]р|^гандон|^шлюх|^сук(?:а|и|у|ой|ам|ин)|^сучк|^залуп|^дроч|^говн|^манд[аеуы]$"
+)
+RU_TABOO_OK = re.compile(
+    r"страх|псих|(?:^|не|полу|пере|под)(?:плох|сух|тих|глух|ветх|лих)ую$"
+)
+
+# Common English apostrophe-dropped forms and broken contraction stems that must never block autocorrect
+EN_BROKEN_CONTRACTIONS = frozenset({
+    "didn", "doesn", "wouldn", "couldn", "shouldn", "isn", "wasn", "weren",
+    "aren", "haven", "hasn", "hadn", "mustn", "needn", "ain", "shan", "mightn",
+    "daren", "oughtn",
+})
+EN_CONTRACTIONS_STRIPPED = frozenset({
+    "dont", "cant", "wont", "didnt", "doesnt", "isnt", "arent", "wasnt",
+    "werent", "wouldnt", "couldnt", "shouldnt", "havent", "hasnt", "hadnt",
+    "mustnt", "neednt", "youre", "theyre", "thats", "whats", "whos", "heres",
+    "theres", "wheres", "hows", "whens", "ive", "youve", "weve", "theyve",
+    "im", "hes", "shes", "itll", "youll", "theyll", "youd", "theyd", "hed",
+    "shouldve", "wouldve", "couldve",
+})
+EN_TYPO_TRAPS = frozenset({
+    "teh", "adn", "becuase", "recieve", "definately", "seperate", "tommorow",
+    "wrld", "keybaord", "thnaks", "problme", "messgae", "langauge", "algoritm",
+    "enviroment", "goverment", "freind", "thier", "wrod", "taht", "waht",
+    "wiht", "fomr", "heklo", "helo", "ypu", "soom",
+})
+EN_CONTRACTION_STEMS = frozenset({
+    "i", "don", "doesn", "didn", "can", "won", "isn", "aren", "wasn", "weren",
+    "wouldn", "couldn", "shouldn", "haven", "hasn", "hadn", "mustn", "needn",
+    "ain", "shan", "mightn", "daren", "oughtn", "let", "that", "what", "who",
+    "where", "when", "why", "how", "there", "here", "it", "he", "she", "we",
+    "you", "they", "y", "o", "ma", "ne",
+})
+EN_CONTRACTION_TAILS = frozenset({"s", "t", "m", "re", "ve", "ll", "d", "clock", "all"})
+
+# Russian hyphen-dropped non-words and high-frequency web typo traps
+RU_HYPHEN_DROPPED = frozenset({
+    "чтото", "ктото", "както", "гдето", "почемуто", "кудато", "откудато",
+    "когдато", "какойто", "какаято", "какоето", "какието", "какогото",
+    "какомуто", "какимто", "какомто", "какуюто", "какихто", "какимито",
+    "всетаки", "всётаки", "изза", "изпод", "порусски", "поанглийски",
+    "помоему", "потвоему", "посвоему", "понашему", "попрежнему", "поновому",
+    "похорошему", "подоброму", "повидимому", "чтонибудь", "ктонибудь",
+    "какнибудь", "гденибудь", "куданибудь", "когданибудь", "какойнибудь",
+    "какаянибудь", "какоенибудь", "какиенибудь", "чтолибо", "ктолибо",
+    "каклибо", "гделибо", "когдалибо", "какойлибо", "коекак", "коекто",
+    "коечто", "коегде", "вопервых", "вовторых", "втретьих",
+})
+RU_TYPO_TRAPS = frozenset({
+    "пожалуста", "вобще", "зделать", "сечас", "извените", "превет", "спасиба",
+    "харашо", "будующий", "вообщем", "симпотичный", "девченка",
+})
+RU_HYPHEN_PARTICLES = frozenset({
+    "то", "нибудь", "либо", "таки", "ка", "де", "с", "по", "из", "во", "в", "кое", "мини", "экс",
+})
+
+# Famous Russian е/ё homographs that must NEVER appear in ru.yo (in addition to eyo-not-safe.txt)
+RU_YO_NEVER = frozenset({
+    "все", "небо", "сел", "лет", "берет", "осел", "мел", "весел",
+    "узнаем", "признаем", "передохнем", "совершенный", "совершенная",
+    "совершенное", "совершенные", "совершенного", "совершенному",
+    "совершенным", "совершенном", "совершенной", "совершенную",
+    "совершенных", "совершенными", "падеж", "ведра", "звезды", "жены",
+    "сестры", "слезы", "стекла", "щеки", "пчелы", "шелка", "черт",
+    "крестный", "поем", "поешь", "чем", "моем", "тема", "лев", "сема",
+})
+
+MUST_INCLUDE_YO = {
+    "еще": "ещё",
+    "елка": "ёлка",
+    "еж": "ёж",
+    "тетя": "тётя",
+    "черный": "чёрный",
+    "прием": "приём",
+    "самолет": "самолёт",
+    "ребенок": "ребёнок",
+    "идет": "идёт",
+    "живет": "живёт",
+    "вперед": "вперёд",
+    "счет": "счёт",
+    "желтый": "жёлтый",
+    "жесткий": "жёсткий",
+    "легкий": "лёгкий",
+    "теплый": "тёплый",
+    "лед": "лёд",
+}
+
+MUST_EXCLUDE_YO = (
+    "все", "небо", "сел", "лет", "берет", "осел", "мел", "весел",
+    "узнаем", "признаем", "передохнем", "совершенный", "падеж",
+    "звезды", "тема", "лев",
+)
+
+# Function words / pronouns excluded from .capitals (EN 'i' and its contractions are handled explicitly)
+FUNCTION_WORDS = {
+    "ru": frozenset({
+        "я", "ты", "он", "она", "оно", "мы", "вы", "они",
+        "меня", "мне", "мной", "мною", "тебя", "тебе", "тобой", "тобою",
+        "его", "ему", "им", "нём", "нем", "её", "ее", "ей", "ней", "неё", "нее",
+        "нас", "нам", "нами", "вас", "вам", "вами", "их", "ими", "них",
+        "мой", "моя", "моё", "мое", "мои", "твой", "твоя", "твоё", "твое", "твои",
+        "наш", "наша", "наше", "наши", "ваш", "ваша", "ваше", "ваши",
+        "вашего", "вашему", "вашим", "вашем", "вашей", "вашу", "ваших", "вашими",
+        "свой", "своя", "своё", "свое", "свои", "себя", "себе", "собой", "собою",
+        "это", "этот", "эта", "эти", "этого", "этому", "этим", "этом", "этой", "эту", "этих", "этими",
+        "тот", "та", "то", "те", "того", "тому", "тем", "том", "той", "ту", "тех", "теми",
+        "весь", "вся", "всё", "все", "всего", "всему", "всем", "всём", "всей", "всю", "всех", "всеми",
+        "кто", "что", "какой", "какая", "какое", "какие", "который", "которая", "которое", "которые",
+        "где", "когда", "куда", "откуда", "почему", "зачем", "как", "сколько",
+        "и", "а", "но", "да", "или", "либо", "ни", "не", "же", "бы", "б", "ли", "ль",
+        "в", "во", "на", "с", "со", "к", "ко", "о", "об", "обо", "у", "от", "до", "из",
+        "за", "по", "под", "над", "при", "про", "без", "для", "через", "между", "перед",
+        "если", "чтобы", "чтоб", "хотя", "потому", "поэтому", "так", "тоже", "также",
+        "уже", "еще", "ещё", "тут", "там", "здесь", "вот", "вон", "нет", "ну",
+        "привет", "здравствуйте", "спасибо", "пожалуйста", "хорошо", "ладно",
+    }),
+    "en": frozenset({
+        "the", "a", "an", "and", "or", "but", "if", "in", "on", "at", "to", "for",
+        "of", "by", "with", "from", "as", "is", "are", "was", "were", "be", "been",
+        "being", "have", "has", "had", "do", "does", "did", "will", "would", "shall",
+        "should", "can", "could", "may", "might", "must", "he", "she", "it", "we",
+        "you", "they", "me", "him", "her", "us", "them", "my", "your", "his", "its",
+        "our", "their", "this", "that", "these", "those", "who", "whom", "whose",
+        "which", "what", "where", "when", "why", "how", "not", "no", "yes", "so",
+        "than", "then", "there", "here", "all", "any", "some", "each", "every",
+        "both", "few", "more", "most", "other", "such", "only", "own", "same", "too",
+        "very", "just", "also", "now", "well", "out", "up", "down", "over", "under",
+        "again", "into", "about", "after", "before", "between", "through", "during",
+        "without", "within", "along", "across", "behind", "beyond", "upon", "since",
+        "until", "while", "hello", "hi", "thanks", "please", "ok", "okay",
+    }),
+}
+
+EN_ALWAYS_CAPITAL = ("i", "i'm", "i've", "i'll", "i'd")
+
+WORD_SHIFT = 18
+WORD_MASK = (1 << WORD_SHIFT) - 1
+PACK_SHIFT = 40
+PACK_MASK = (1 << PACK_SHIFT) - 1
+PAREN_RE = re.compile(r"\(([^()]*)\)")
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def download_missing(source_dir: Path) -> None:
+    source_dir.mkdir(parents=True, exist_ok=True)
+    for name, (url, digest) in SOURCES.items():
+        dest = source_dir / name
+        if dest.exists() and sha256_file(dest) == digest:
+            continue
+        print(f"Downloading {name} from {url} ...", file=sys.stderr, flush=True)
+        part = source_dir / (name + ".part")
+        req = urllib.request.Request(url, headers={"User-Agent": "GigaKeyboardModelBuilder/1.0"})
+        with urllib.request.urlopen(req, timeout=180) as resp, open(part, "wb") as out:
+            while True:
+                chunk = resp.read(1 << 18)
+                if not chunk:
+                    break
+                out.write(chunk)
+        got = sha256_file(part)
+        if got != digest:
+            part.unlink(missing_ok=True)
+            raise SystemExit(f"SHA-256 mismatch after download for {name}: got {got}, expected {digest}")
+        part.replace(dest)
+
+
+def verify_sources(source_dir: Path) -> None:
+    for name, (_, digest) in SOURCES.items():
+        path = source_dir / name
+        if not path.exists():
+            raise SystemExit(f"Missing {path}; run with --download")
+        got = sha256_file(path)
+        if got != digest:
+            raise SystemExit(f"SHA-256 mismatch for {path}: got {got}, expected {digest}")
+
+
+def tokens(text: str):
+    """Yield (start, token) matching NextWordLexicon.tokens / prepare-next-words.py."""
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c.isspace():
+            i += 1
+            continue
+        s = i
+        if c.isalpha():
+            i += 1
+            while True:
+                while i < n and text[i].isalpha():
+                    i += 1
+                if i + 1 < n and text[i] in JOIN and text[i + 1].isalpha():
+                    i += 1
+                else:
+                    break
+        elif c.isdecimal():
+            while i < n and text[i].isdecimal():
+                i += 1
+        else:
+            i += 1
+        yield s, text[s:i]
+
+
+def norm(tok: str) -> str:
+    return tok.lower().replace("’", "'")
+
+
+def dedup_key(text: str) -> str:
+    return re.sub(r"\W+", " ", text.lower()).strip()
+
+
+def taboo(word: str, lang: str, blocked_en: set[str]) -> bool:
+    if lang == "ru":
+        w = word.replace("ё", "е")
+        return bool(RU_TABOO.search(w)) and not bool(RU_TABOO_OK.search(w))
+    return word in blocked_en or any(part in blocked_en for part in word.split("'"))
+
+
+def load_blocked_en(source_dir: Path) -> set[str]:
+    return {
+        w.strip().lower()
+        for w in (source_dir / "ldnoobw-en.txt").read_text(encoding="utf-8").splitlines()
+        if w.strip() and " " not in w.strip()
+    }
+
+
+def iter_sentences(source_dir: Path, name: str):
+    path = source_dir / name
+    if name.endswith(".bz2"):
+        with bz2.open(path, "rt", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                parts = line.rstrip("\r\n").split("\t", 2)
+                if len(parts) == 3:
+                    yield parts[2]
+    else:
+        with tarfile.open(path, "r:gz") as tar:
+            member = None
+            for m in tar.getmembers():
+                if m.isfile() and m.name.endswith("-sentences.txt"):
+                    member = m
+                    break
+            if member is None:
+                raise SystemExit(f"No -sentences.txt member found in {path}")
+            raw = tar.extractfile(member)
+            if raw is None:
+                raise SystemExit(f"Could not extract {member.name} from {path}")
+            with io.TextIOWrapper(raw, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    parts = line.rstrip("\r\n").split("\t", 1)
+                    yield parts[-1]
+
+
+def iter_corpus(source_dir: Path, lang: str, corpus_name: str, excluded_keys: set[str]):
+    seen = set()
+    for text in iter_sentences(source_dir, CORPORA[lang][corpus_name]):
+        key = dedup_key(text)
+        if not key or key in seen or key in excluded_keys:
+            continue
+        seen.add(key)
+        yield text
+
+
+def carve_heldout(source_dir: Path, lang: str, blocked_en: set[str]) -> tuple[bytes, set[str], int]:
+    """Deterministically carve 2,000 clean Tatoeba sentences BEFORE n-gram counting."""
+    path = source_dir / CORPORA[lang]["tatoeba"]
+    word_re = WORD[lang].fullmatch
+    allowed_re = HELDOUT_ALLOWED_CHARS[lang].fullmatch
+    seen_keys = set()
+    candidates = []
+
+    with bz2.open(path, "rt", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            parts = line.rstrip("\r\n").split("\t", 2)
+            if len(parts) != 3:
+                continue
+            sent_id, _, text = parts
+            text = text.strip()
+            if not text or "\t" in text or "\n" in text:
+                continue
+            if any(ch.isdigit() for ch in text):
+                continue
+            if "http" in text.lower() or "www." in text.lower() or "@" in text or "/" in text or "_" in text:
+                continue
+            if not allowed_re(text):
+                continue
+            words = []
+            ok = True
+            for _, tok in tokens(text):
+                if tok[0].isalpha():
+                    low = norm(tok)
+                    if not word_re(low) or taboo(low, lang, blocked_en):
+                        ok = False
+                        break
+                    words.append(low)
+            if not ok or not (4 <= len(words) <= 18):
+                continue
+            key = dedup_key(text)
+            if not key or key in seen_keys:
+                continue
+            seen_keys.add(key)
+            digest = hashlib.blake2b(
+                f"gigakb-heldout-v1:{lang}:{key}".encode("utf-8"),
+                digest_size=8,
+            ).digest()
+            candidates.append((digest, sent_id, text, key))
+
+    if len(candidates) < HELDOUT_COUNT:
+        raise SystemExit(f"Not enough clean Tatoeba sentences for {lang}: {len(candidates)} < {HELDOUT_COUNT}")
+
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    selected = candidates[:HELDOUT_COUNT]
+    heldout_keys = {item[3] for item in selected}
+
+    # Deterministic gzip (mtime=0, empty filename)
+    raw_tsv = "".join(f"{sent_id}\t{text}\n" for _, sent_id, text, _ in selected).encode("utf-8")
+    buf = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=buf, mtime=0) as gz:
+        gz.write(raw_tsv)
+    return buf.getvalue(), heldout_keys, len(selected)
+
+
+def expand_eyo_pattern(expr: str) -> list[str]:
+    m = PAREN_RE.search(expr)
+    if not m:
+        return [expr]
+    prefix = expr[: m.start()]
+    suffix = expr[m.end() :]
+    out = []
+    for alt in m.group(1).split("|"):
+        for tail in expand_eyo_pattern(suffix):
+            out.append(prefix + alt + tail)
+    return out
+
+
+def build_ru_yo(source_dir: Path) -> tuple[dict[str, str], set[str]]:
+    """Build strictly unambiguous Russian ё restoration map from e2yo/eyo-kernel."""
+    word_re = WORD["ru"].fullmatch
+    not_safe_plain: set[str] = set(RU_YO_NEVER)
+    eyo_all_forms: set[str] = set()
+
+    for line in (source_dir / "eyo-not-safe.txt").read_text(encoding="utf-8-sig").splitlines():
+        expr = line.split("#", 1)[0].strip()
+        if not expr:
+            continue
+        expr = expr.lstrip("_")
+        for form in expand_eyo_pattern(expr):
+            low = form.lower()
+            if word_re(low):
+                eyo_all_forms.add(low)
+                eyo_all_forms.add(low.replace("ё", "е"))
+                not_safe_plain.add(low.replace("ё", "е"))
+
+    candidates: dict[str, set[str]] = collections.defaultdict(set)
+    for line in (source_dir / "eyo-safe.txt").read_text(encoding="utf-8-sig").splitlines():
+        expr = line.split("#", 1)[0].strip()
+        if not expr or expr.startswith("_"):
+            continue
+        for form in expand_eyo_pattern(expr):
+            if not form:
+                continue
+            low = form.lower()
+            if word_re(low):
+                eyo_all_forms.add(low)
+                eyo_all_forms.add(low.replace("ё", "е"))
+            # Per eyo-kernel spec, uppercase-initial entries are proper names only (e.g. Тёма vs тема, Лёв vs лев)
+            if form[0].isupper():
+                continue
+            if "ё" not in low or not word_re(low):
+                continue
+            plain = low.replace("ё", "е")
+            if plain == low:
+                continue
+            candidates[plain].add(low)
+
+    yo_map: dict[str, str] = {}
+    for plain, forms in candidates.items():
+        if len(forms) != 1:
+            continue
+        if plain in not_safe_plain:
+            continue
+        yo_map[plain] = next(iter(forms))
+
+    # Strict verification of unambiguous ё vs homographs
+    for bad in MUST_EXCLUDE_YO:
+        if bad in yo_map:
+            raise AssertionError(f"Homograph {bad!r} -> {yo_map[bad]!r} leaked into ru.yo!")
+    missing = [k for k, v in MUST_INCLUDE_YO.items() if yo_map.get(k) != v]
+    if missing:
+        raise AssertionError(f"Missing expected unambiguous ru.yo entries: {missing}")
+
+    # Diagnostic info for borderline entries
+    diag = {w: yo_map.get(w, "<excluded>") for w in ("мед", "звезды", "нес", "ее", "нее", "тема", "все")}
+    print(f"ru.yo: {len(yo_map)} unambiguous entries; diag={diag}", file=sys.stderr, flush=True)
+    return yo_map, eyo_all_forms
+
+
+def encode_ru_yo(yo_map: dict[str, str]) -> bytes:
+    items = sorted(yo_map.items(), key=lambda kv: kv[0].encode("utf-8"))
+    out = bytearray()
+    prev_key = b""
+    for plain, yo_form in items:
+        kb = plain.encode("utf-8")
+        assert kb > prev_key, f"ru.yo sort error: {plain}"
+        assert "ё" not in plain and "ё" in yo_form and yo_form.replace("ё", "е") == plain
+        prev_key = kb
+        out.extend(kb)
+        out.append(0x09)  # '\t'
+        out.extend(yo_form.encode("utf-8"))
+        out.append(0x0A)  # '\n'
+    return bytes(out)
+
+
+def load_repo_wordlist(path: Path, lang: str) -> dict[str, int]:
+    word_re = WORD[lang].fullmatch
+    result: dict[str, int] = {}
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            parts = line.strip().split()
+            if not parts:
+                continue
+            w = parts[0].lower()
+            if not (1 <= len(w) <= 40) or not word_re(w):
+                continue
+            if len(w) == 1 and w not in SINGLE[lang]:
+                continue
+            weight = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 1
+            if weight > result.get(w, 0):
+                result[w] = weight
+    return result
+
+
+def load_russian_words(source_dir: Path) -> tuple[set[str], set[str]]:
+    """Load danakt/russian-words (cp1251). Returns (lowercase_initial_set, all_words_set)."""
+    word_re = WORD["ru"].fullmatch
+    lower_set: set[str] = set()
+    all_set: set[str] = set()
+    with open(source_dir / "russian-words.txt", "r", encoding="cp1251", errors="ignore") as f:
+        for line in f:
+            raw = line.strip()
+            if not raw:
+                continue
+            w = raw.lower()
+            if not (2 <= len(w) <= 40) or not word_re(w):
+                continue
+            if w in RU_HYPHEN_DROPPED or w in RU_TYPO_TRAPS:
+                continue
+            all_set.add(w)
+            if raw[0].islower():
+                lower_set.add(w)
+    print(
+        f"russian-words.txt: {len(all_set)} valid forms ({len(lower_set)} lowercase-initial)",
+        file=sys.stderr,
+        flush=True,
+    )
+    return lower_set, all_set
+
+
+def is_valid_en_contraction(w: str, en_aosp: dict[str, int]) -> bool:
+    if "'" not in w:
+        return False
+    parts = w.split("'")
+    if len(parts) != 2:
+        return False
+    head, tail = parts
+    if not head or not tail:
+        return False
+    if tail not in EN_CONTRACTION_TAILS:
+        return False
+    return head in EN_CONTRACTION_STEMS or head in en_aosp
+
+
+def is_valid_ru_hyphen(w: str, clean_ru_base: set[str]) -> bool:
+    if "-" not in w:
+        return False
+    parts = w.split("-")
+    if len(parts) > 3 or any(not p for p in parts):
+        return False
+    return all(p in RU_HYPHEN_PARTICLES or p in clean_ru_base for p in parts)
+
+
+def word_allowed_in_vocab(
+    w: str,
+    lang: str,
+    raw_count: int,
+    edited_count: int,
+    clean_dict: set[str],
+    en_aosp: dict[str, int],
+) -> bool:
+    if not (1 <= len(w) <= 36):
+        return False
+    if len(w) == 1:
+        return w in SINGLE[lang]
+    if lang == "en":
+        if w in EN_BROKEN_CONTRACTIONS or w in EN_CONTRACTIONS_STRIPPED or w in EN_TYPO_TRAPS:
+            return False
+        if "'" in w:
+            if is_valid_en_contraction(w, en_aosp):
+                return edited_count >= 2 or raw_count >= 5
+            return edited_count >= 20
+        return w in clean_dict or edited_count >= 10
+    else:
+        if w in RU_HYPHEN_DROPPED or w in RU_TYPO_TRAPS:
+            return False
+        if w in clean_dict:
+            return True
+        if "-" in w:
+            if edited_count >= 5:
+                return True
+            if raw_count >= 15 and is_valid_ru_hyphen(w, clean_dict):
+                return True
+            return False
+        return edited_count >= 15
+
+
+def pass1_unigrams_and_capitals(
+    source_dir: Path,
+    lang: str,
+    excluded_keys: set[str],
+):
+    """Pass 1: stream all corpora once to collect unigram counts & sentence-internal capitalization."""
+    word_re = WORD[lang].fullmatch
+    uni_raw = collections.Counter()
+    uni_edited = collections.Counter()
+    uni_weighted = collections.defaultdict(float)
+    cap_title = collections.Counter()
+    cap_lower = collections.Counter()
+    cap_allcaps = collections.Counter()
+    corpus_scales: dict[str, float] = {}
+
+    for cname in CORPORA[lang]:
+        local = collections.Counter()
+        n_words = 0
+        is_edited = cname in EDITED_CORPORA
+        for text in iter_corpus(source_dir, lang, cname, excluded_keys):
+            prev_word = False
+            prev_end = 0
+            after_cap_break = True
+            for s, tok in tokens(text):
+                sep = text[prev_end:s]
+                prev_end = s + len(tok)
+                if "\n" in sep:
+                    prev_word = False
+                    after_cap_break = True
+                low = norm(tok)
+                if tok[0].isalpha() and word_re(low):
+                    n_words += 1
+                    local[low] += 1
+                    if not after_cap_break and prev_word:
+                        if len(tok) > 1 and tok.isupper():
+                            cap_allcaps[low] += 1
+                        elif tok[0].isupper():
+                            cap_title[low] += 1
+                        elif tok.islower():
+                            cap_lower[low] += 1
+                    prev_word = True
+                    after_cap_break = False
+                else:
+                    if tok == ",":
+                        # Comma inside a sentence does not reset capitalization tracking
+                        prev_word = True
+                        after_cap_break = False
+                    elif tok in CAP_BREAK:
+                        prev_word = False
+                        after_cap_break = True
+                    else:
+                        prev_word = False
+                        after_cap_break = True
+        scale = WEIGHTS[cname] * 1e7 / max(n_words, 1)
+        corpus_scales[cname] = scale
+        for w, k in local.items():
+            uni_raw[w] += k
+            if is_edited:
+                uni_edited[w] += k
+            uni_weighted[w] += k * scale
+        print(f"pass1 {lang} {cname}: {n_words} words, {len(local)} unique, scale={scale:.4f}", file=sys.stderr, flush=True)
+
+    return uni_raw, uni_edited, uni_weighted, cap_title, cap_lower, cap_allcaps, corpus_scales
+
+
+def build_alphabet(lang: str) -> tuple[list[tuple[int, int, int]], dict[str, int], dict[int, str]]:
+    """Build HXTM v3 alphabet table.
+    CRITICAL FOR RU: baseCode('й') == code('й'), ONLY 'ё' maps to code('е')!
+    """
+    if lang == "ru":
+        chars = sorted("-абвгдеёжзийклмнопрстуфхцчшщъыьэюя", key=ord)
+    else:
+        chars = sorted("'abcdefghijklmnopqrstuvwxyz", key=ord)
+    assert len(chars) <= 254
+    char_to_code = {c: idx + 1 for idx, c in enumerate(chars)}
+    code_to_char = {idx + 1: c for idx, c in enumerate(chars)}
+    table = []
+    for c in chars:
+        code = char_to_code[c]
+        if lang == "ru" and c == "ё":
+            base_code = char_to_code["е"]
+        else:
+            base_code = code
+        table.append((ord(c), code, base_code))
+    if lang == "ru":
+        c2b = {chr(cp): bc for cp, _, bc in table}
+        assert c2b["й"] == char_to_code["й"] and c2b["й"] != char_to_code["и"]
+        assert c2b["ё"] == char_to_code["е"]
+        for c in chars:
+            if c != "ё":
+                assert c2b[c] == char_to_code[c]
+    return table, char_to_code, code_to_char
+
+
+def prob_to_cost(p: float) -> int:
+    return min(255, max(0, round(-math.log(max(p, 1e-14)) * 8.0)))
+
+
+def select_hextm_vocab(
+    lang: str,
+    uni_raw: collections.Counter,
+    uni_edited: collections.Counter,
+    uni_weighted: dict[str, float],
+    clean_dict: set[str],
+    aosp_dict: dict[str, int],
+    freq_dict: dict[str, int],
+    never_suggest: set[str],
+    ru_yo: dict[str, str],
+    char_to_code: dict[str, int],
+) -> tuple[list[str], dict[str, int], list[float], list[int]]:
+    max_words = HEXTM_MAX_WORDS[lang]
+    scored: dict[str, float] = {}
+
+    for w, wt in uni_weighted.items():
+        if w in never_suggest:
+            continue
+        if not all(c in char_to_code for c in w):
+            continue
+        if word_allowed_in_vocab(w, lang, uni_raw[w], uni_edited[w], clean_dict, aosp_dict):
+            scored[w] = wt
+
+    # Ensure both plain and yo forms of attested unambiguous RU ё words are present
+    if lang == "ru":
+        for plain, yo_form in ru_yo.items():
+            if plain in never_suggest or yo_form in never_suggest:
+                continue
+            if plain in scored and yo_form not in scored:
+                scored[yo_form] = max(0.05, scored[plain] * 0.25)
+            elif yo_form in scored and plain not in scored:
+                scored[plain] = max(0.05, scored[yo_form] * 0.25)
+
+    # Low-weight dictionary fallback floor for clean words unseen in corpus so vocab fills cleanly
+    min_corpus_w = min(scored.values()) if scored else 1.0
+    fallback_top = min(0.01, min_corpus_w * 0.1)
+    if lang == "ru":
+        for src in (freq_dict, aosp_dict):
+            max_f = max(src.values()) if src else 1
+            for w, f in src.items():
+                if w in scored or w in never_suggest:
+                    continue
+                if w in RU_HYPHEN_DROPPED or w in RU_TYPO_TRAPS:
+                    continue
+                if not (1 <= len(w) <= 36) or not all(c in char_to_code for c in w):
+                    continue
+                if len(w) == 1 and w not in SINGLE["ru"]:
+                    continue
+                scored[w] = fallback_top * (0.1 + 0.9 * (f / max_f))
+    else:
+        max_f = max(aosp_dict.values()) if aosp_dict else 1
+        for w, f in aosp_dict.items():
+            if w in scored or w in never_suggest:
+                continue
+            if w in EN_BROKEN_CONTRACTIONS or w in EN_CONTRACTIONS_STRIPPED or w in EN_TYPO_TRAPS:
+                continue
+            if not (1 <= len(w) <= 36) or not all(c in char_to_code for c in w):
+                continue
+            if len(w) == 1 and w not in SINGLE["en"]:
+                continue
+            scored[w] = fallback_top * (0.1 + 0.9 * (f / max_f))
+
+    # Select top max_words by score
+    top_items = sorted(scored.items(), key=lambda kv: (-kv[1], kv[0]))[:max_words]
+    # Sort strictly by encoded byte sequence
+    encoded_items = [
+        (bytes(char_to_code[c] for c in w), w, wt)
+        for w, wt in top_items
+    ]
+    encoded_items.sort(key=lambda item: item[0])
+
+    vocab = [w for _, w, _ in encoded_items]
+    word_idx = {w: i for i, w in enumerate(vocab)}
+    total_w = sum(wt for _, _, wt in encoded_items)
+    uni_probs = [wt / total_w for _, _, wt in encoded_items]
+    uni_costs = [prob_to_cost(p) for p in uni_probs]
+    assert len(vocab) < (1 << WORD_SHIFT), f"vocab too large for bit packing: {len(vocab)}"
+    return vocab, word_idx, uni_probs, uni_costs
+
+
+def pass2_bigrams(
+    source_dir: Path,
+    lang: str,
+    excluded_keys: set[str],
+    word_idx: dict[str, int],
+    corpus_scales: dict[str, float],
+):
+    """Pass 2a: count clause-internal bigrams (a, b) using packed integer keys."""
+    word_re = WORD[lang].fullmatch
+    n_vocab = len(word_idx)
+    bi_out_total = [0.0] * n_vocab
+    bi_packed: dict[int, int] = {}
+
+    for cname in CORPORA[lang]:
+        local = collections.Counter()
+        local_out = collections.Counter()
+        for text in iter_corpus(source_dir, lang, cname, excluded_keys):
+            prev_idx = -1
+            prev_end = 0
+            for s, tok in tokens(text):
+                sep = text[prev_end:s]
+                prev_end = s + len(tok)
+                if "\n" in sep:
+                    prev_idx = -1
+                low = norm(tok)
+                if tok[0].isalpha() and word_re(low):
+                    cur_idx = word_idx.get(low, -1)
+                    if prev_idx >= 0:
+                        local_out[prev_idx] += 1
+                        if cur_idx >= 0:
+                            local[(prev_idx << WORD_SHIFT) | cur_idx] += 1
+                    prev_idx = cur_idx
+                else:
+                    if tok in SKIP_QUOTES:
+                        continue
+                    prev_idx = -1
+        scale = corpus_scales[cname]
+        for a, cnt in local_out.items():
+            bi_out_total[a] += cnt * scale
+        for key, cnt in local.items():
+            w_milli = max(1, int(round(cnt * scale * 1000.0)))
+            bi_packed[key] = bi_packed.get(key, 0) + (cnt << PACK_SHIFT) + w_milli
+        print(f"pass2a {lang} {cname}: {len(local)} unique bigrams", file=sys.stderr, flush=True)
+        del local, local_out
+
+    return bi_packed, bi_out_total
+
+
+def build_hextm(
+    lang: str,
+    alpha_table: list[tuple[int, int, int]],
+    char_to_code: dict[str, int],
+    vocab: list[str],
+    uni_probs: list[float],
+    uni_costs: list[int],
+    bi_packed: dict[int, int],
+    bi_out_total: list[float],
+):
+    """Select top-gain bigrams within MAX_BYTES and pack HXTM v3."""
+    n_vocab = len(vocab)
+    blob = bytearray()
+    starts = [0]
+    for w in vocab:
+        blob.extend(char_to_code[c] for c in w)
+        starts.append(len(blob))
+
+    header_size = 28
+    alpha_size = 8 * len(alpha_table)
+    starts_size = 4 * (n_vocab + 1)
+    uni_size = n_vocab
+    pad_size = (-(header_size + alpha_size + starts_size + uni_size)) & 3
+    pair_rows_size = 4 * (n_vocab + 1)
+    fixed_bytes = header_size + alpha_size + starts_size + uni_size + pad_size + pair_rows_size + len(blob)
+    if fixed_bytes >= HEXTM_MAX_BYTES[lang]:
+        raise SystemExit(f"{lang}.hextm fixed size {fixed_bytes} >= budget {HEXTM_MAX_BYTES[lang]}")
+    max_pairs = (HEXTM_MAX_BYTES[lang] - fixed_bytes) // 5
+
+    # Stolcke gain pruning: gain = c * log(p / (0.4 * P(b))) > 0, raw_c >= 2
+    candidates = []
+    for key, val in bi_packed.items():
+        raw_c = val >> PACK_SHIFT
+        if raw_c < 2:
+            continue
+        w_c = (val & PACK_MASK) / 1000.0
+        a = key >> WORD_SHIFT
+        b = key & WORD_MASK
+        denom = max(bi_out_total[a], w_c)
+        p = min(1.0, w_c / denom)
+        backoff = 0.4 * uni_probs[b]
+        if p <= backoff:
+            continue
+        gain = w_c * math.log(p / backoff)
+        if gain > 0.0:
+            candidates.append((gain, a, b, p))
+
+    candidates.sort(key=lambda item: (-item[0], item[1], item[2]))
+    kept = candidates[:max_pairs]
+    kept.sort(key=lambda item: (item[1], item[2]))  # CSR order: ascending (a, b)
+
+    pair_rows = [0] * (n_vocab + 1)
+    pair_words: list[int] = []
+    pair_costs: list[int] = []
+    pair_lookup: dict[int, int] = {}
+    pair_prob: dict[int, float] = {}
+
+    cur_a = 0
+    for idx, (_, a, b, p) in enumerate(kept):
+        while cur_a < a:
+            cur_a += 1
+            pair_rows[cur_a] = idx
+        pair_words.append(b)
+        pair_costs.append(prob_to_cost(p))
+        k = (a << WORD_SHIFT) | b
+        pair_lookup[k] = idx
+        pair_prob[k] = p
+    while cur_a < n_vocab:
+        cur_a += 1
+        pair_rows[cur_a] = len(kept)
+
+    pair_count = len(kept)
+    lang_field = lang.encode("ascii").ljust(4, b"\x00")
+    out = bytearray()
+    out.extend(struct.pack("<4sIIIII4s", b"HXTM", 3, n_vocab, pair_count, len(blob), len(alpha_table), lang_field))
+    for cp, code, base_code in alpha_table:
+        out.extend(struct.pack("<IBBH", cp, code, base_code, 0))
+    out.extend(struct.pack(f"<{n_vocab + 1}I", *starts))
+    out.extend(bytes(uni_costs))
+    out.extend(b"\x00" * pad_size)
+    out.extend(struct.pack(f"<{n_vocab + 1}I", *pair_rows))
+    if pair_count:
+        out.extend(struct.pack(f"<{pair_count}I", *pair_words))
+        out.extend(bytes(pair_costs))
+    out.extend(blob)
+
+    hextm_bytes = bytes(out)
+    assert len(hextm_bytes) <= HEXTM_MAX_BYTES[lang], f"{lang}.hextm exceeds MAX_BYTES: {len(hextm_bytes)}"
+    expected_pairs = [(a, b, prob_to_cost(p)) for _, a, b, p in kept]
+    return hextm_bytes, pair_lookup, pair_prob, expected_pairs
+
+
+def pass2b_trigrams(
+    source_dir: Path,
+    lang: str,
+    excluded_keys: set[str],
+    word_idx: dict[str, int],
+    pair_lookup: dict[int, int],
+    corpus_scales: dict[str, float],
+):
+    """Pass 2b: count trigrams (a, b, c) ONLY where (a, b) is in .hextm bigrams."""
+    word_re = WORD[lang].fullmatch
+    n_pairs = len(pair_lookup)
+    tri_out_total = [0.0] * n_pairs
+    tri_packed: dict[int, int] = {}
+
+    for cname in CORPORA[lang]:
+        local = collections.Counter()
+        local_out = collections.Counter()
+        for text in iter_corpus(source_dir, lang, cname, excluded_keys):
+            p2, p1 = -1, -1
+            prev_end = 0
+            for s, tok in tokens(text):
+                sep = text[prev_end:s]
+                prev_end = s + len(tok)
+                if "\n" in sep:
+                    p2, p1 = -1, -1
+                low = norm(tok)
+                if tok[0].isalpha() and word_re(low):
+                    cur = word_idx.get(low, -1)
+                    if p2 >= 0 and p1 >= 0:
+                        pair_idx = pair_lookup.get((p2 << WORD_SHIFT) | p1)
+                        if pair_idx is not None:
+                            local_out[pair_idx] += 1
+                            if cur >= 0:
+                                local[(pair_idx << WORD_SHIFT) | cur] += 1
+                    p2, p1 = p1, cur
+                else:
+                    if tok in SKIP_QUOTES:
+                        continue
+                    p2, p1 = -1, -1
+        scale = corpus_scales[cname]
+        for pidx, cnt in local_out.items():
+            tri_out_total[pidx] += cnt * scale
+        for key, cnt in local.items():
+            w_milli = max(1, int(round(cnt * scale * 1000.0)))
+            tri_packed[key] = tri_packed.get(key, 0) + (cnt << PACK_SHIFT) + w_milli
+        print(f"pass2b {lang} {cname}: {len(local)} unique trigrams", file=sys.stderr, flush=True)
+        del local, local_out
+
+    return tri_packed, tri_out_total
+
+
+def build_hxtr(
+    lang: str,
+    hextm_bytes: bytes,
+    pair_count: int,
+    pair_b_by_idx: list[int],
+    pair_prob: dict[int, float],
+    uni_probs: list[float],
+    tri_packed: dict[int, int],
+    tri_out_total: list[float],
+):
+    """Select top-gain trigrams and pack HXTR v1."""
+    max_tri = HXTR_MAX_TRIGRAMS[lang]
+    candidates = []
+    for key, val in tri_packed.items():
+        raw_c = val >> PACK_SHIFT
+        if raw_c < 3:
+            continue
+        w_c = (val & PACK_MASK) / 1000.0
+        pidx = key >> WORD_SHIFT
+        c = key & WORD_MASK
+        denom = max(tri_out_total[pidx], w_c)
+        p_tri = min(1.0, w_c / denom)
+        b = pair_b_by_idx[pidx]
+        p_bi = pair_prob.get((b << WORD_SHIFT) | c, 0.4 * uni_probs[c])
+        backoff = 0.4 * p_bi
+        if p_tri <= backoff:
+            continue
+        gain = w_c * math.log(p_tri / backoff)
+        if gain > 0.0:
+            candidates.append((gain, pidx, c, p_tri))
+
+    candidates.sort(key=lambda item: (-item[0], item[1], item[2]))
+    kept = candidates[:max_tri]
+    kept.sort(key=lambda item: (item[1], item[2]))
+
+    tri_rows = [0] * (pair_count + 1)
+    tri_third: list[int] = []
+    tri_costs: list[int] = []
+    cur_p = 0
+    for idx, (_, pidx, c, p_tri) in enumerate(kept):
+        while cur_p < pidx:
+            cur_p += 1
+            tri_rows[cur_p] = idx
+        tri_third.append(c)
+        tri_costs.append(prob_to_cost(p_tri))
+    while cur_p < pair_count:
+        cur_p += 1
+        tri_rows[cur_p] = len(kept)
+
+    tri_count = len(kept)
+    hash_prefix = hashlib.sha256(hextm_bytes).digest()[:16]
+    out = bytearray()
+    out.extend(struct.pack("<4sIII16s", b"HXTR", 1, pair_count, tri_count, hash_prefix))
+    out.extend(struct.pack(f"<{pair_count + 1}I", *tri_rows))
+    if tri_count:
+        out.extend(struct.pack(f"<{tri_count}I", *tri_third))
+        out.extend(bytes(tri_costs))
+    expected_tri = [(pidx, c, prob_to_cost(p_tri)) for _, pidx, c, p_tri in kept]
+    return bytes(out), expected_tri
+
+
+def pack_validb(words: set[str]) -> tuple[bytes, list[bytes]]:
+    """Pack HXVB v1 (exact Hex format, raw deflate wbits=-15, page=1024, restart=32)."""
+    words_utf8 = sorted({w.encode("utf-8") for w in words})
+    page_size = 1024
+    restart_interval = 32
+    page_blobs: list[bytes] = []
+
+    for start in range(0, len(words_utf8), page_size):
+        chunk = words_utf8[start : start + page_size]
+        count = len(chunk)
+        restart_count = (count + restart_interval - 1) // restart_interval
+        records_base = 4 + 2 * restart_count
+        restart_offsets: list[int] = []
+        rec = bytearray()
+        prev = b""
+
+        for idx, wb in enumerate(chunk):
+            if idx % restart_interval == 0:
+                off = records_base + len(rec)
+                if off > 0xFFFF:
+                    raise ValueError(f"HXVB page restart offset exceeds u16: {off}")
+                restart_offsets.append(off)
+                prev = b""
+            max_p = min(len(prev), len(wb), 255)
+            plen = 0
+            while plen < max_p and prev[plen] == wb[plen]:
+                plen += 1
+            suffix = wb[plen:]
+            if len(suffix) > 255:
+                raise ValueError(f"HXVB suffix exceeds u8: {len(suffix)}")
+            rec.append(plen)
+            rec.append(len(suffix))
+            rec.extend(suffix)
+            prev = wb
+
+        body = struct.pack(f"<HH{restart_count}H", count, restart_count, *restart_offsets) + bytes(rec)
+        comp_obj = zlib.compressobj(level=9, method=zlib.DEFLATED, wbits=-15)
+        compressed = comp_obj.compress(body) + comp_obj.flush()
+        first_key = chunk[0]
+        page_blob = struct.pack("<H", len(first_key)) + first_key + struct.pack("<I", len(body)) + compressed
+        page_blobs.append(page_blob)
+
+    header = struct.pack("<4sIIIII", b"HXVB", 1, len(words_utf8), len(page_blobs), page_size, restart_interval)
+    offset = 24 + 4 * (len(page_blobs) + 1)
+    page_offsets = [offset]
+    for pb in page_blobs:
+        offset += len(pb)
+        page_offsets.append(offset)
+    data = header + struct.pack(f"<{len(page_offsets)}I", *page_offsets) + b"".join(page_blobs)
+    return data, words_utf8
+
+
+def build_validb_for_lang(
+    lang: str,
+    vocab: list[str],
+    uni_raw: collections.Counter,
+    uni_edited: collections.Counter,
+    aosp_dict: dict[str, int],
+    freq_dict: dict[str, int],
+    ru_words_lower: set[str],
+    ru_words_all: set[str],
+    ru_yo: dict[str, str],
+) -> tuple[bytes, list[bytes]]:
+    """Build clean, size-budgeted HXVB v1 wordset for RU or EN."""
+    word_re = WORD[lang].fullmatch
+    tier1: set[str] = set()
+
+    def add_ru(w: str, dst: set[str]) -> None:
+        if not (1 <= len(w) <= 40) or not word_re(w):
+            return
+        if len(w) == 1 and w not in SINGLE["ru"]:
+            return
+        if w in RU_HYPHEN_DROPPED or w in RU_TYPO_TRAPS:
+            return
+        dst.add(w)
+        if "ё" in w:
+            dst.add(w.replace("ё", "е"))
+
+    def add_en(w: str, dst: set[str]) -> None:
+        if not (1 <= len(w) <= 40) or not word_re(w):
+            return
+        if len(w) == 1 and w not in SINGLE["en"]:
+            return
+        if w in EN_BROKEN_CONTRACTIONS or w in EN_CONTRACTIONS_STRIPPED or w in EN_TYPO_TRAPS:
+            return
+        dst.add(w)
+
+    if lang == "ru":
+        for w in vocab:
+            add_ru(w, tier1)
+        for w in aosp_dict:
+            add_ru(w, tier1)
+        for w in freq_dict:
+            add_ru(w, tier1)
+        for plain, yo_form in ru_yo.items():
+            add_ru(yo_form, tier1)
+            add_ru(plain, tier1)
+        for w, rc in uni_raw.items():
+            if w in ru_words_all or uni_edited[w] >= 5:
+                add_ru(w, tier1)
+        # Ensure critical morphological test forms are included if present in russian-words
+        p6 = {w[:6] for w in tier1 if len(w) >= 6}
+        p5 = {w[:5] for w in tier1 if 5 <= len(w) <= 6}
+
+        tier2_candidates = []
+        for w in ru_words_lower:
+            if w in tier1:
+                continue
+            if len(w) >= 6 and w[:6] in p6:
+                prio = 0
+            elif 5 <= len(w) <= 6 and w[:5] in p5:
+                prio = 1
+            else:
+                prio = 2
+            tier2_candidates.append((prio, 1 if "-" in w else 0, len(w), w))
+        tier2_candidates.sort()
+
+        budget_extra = max(0, VALIDB_MAX_WORDS["ru"] - len(tier1))
+        lo, hi = 0, min(len(tier2_candidates), budget_extra)
+
+        def build_with_k(k: int):
+            ws = set(tier1)
+            for _, _, _, w in tier2_candidates[:k]:
+                add_ru(w, ws)
+            return pack_validb(ws)
+
+        data, words_utf8 = build_with_k(hi)
+        if len(data) > VALIDB_MAX_BYTES["ru"]:
+            # Binary search largest k keeping compressed ru.validb <= VALIDB_MAX_BYTES["ru"]
+            best_data, best_words = build_with_k(0)
+            if len(best_data) > VALIDB_MAX_BYTES["ru"]:
+                return best_data, best_words
+            lo_b, hi_b = 0, hi
+            while lo_b <= hi_b:
+                mid = (lo_b + hi_b) // 2
+                d, w_u8 = build_with_k(mid)
+                if len(d) <= VALIDB_MAX_BYTES["ru"]:
+                    best_data, best_words = d, w_u8
+                    lo_b = mid + 1
+                else:
+                    hi_b = mid - 1
+            data, words_utf8 = best_data, best_words
+        return data, words_utf8
+
+    # English
+    for w in vocab:
+        add_en(w, tier1)
+    for w in aosp_dict:
+        add_en(w, tier1)
+    for w in freq_dict:
+        if uni_edited[w] >= 5:
+            add_en(w, tier1)
+    for w, rc in uni_raw.items():
+        if "'" in w:
+            if is_valid_en_contraction(w, aosp_dict) and (uni_edited[w] >= 2 or rc >= 5):
+                add_en(w, tier1)
+            elif uni_edited[w] >= 20:
+                add_en(w, tier1)
+        elif uni_edited[w] >= 10:
+            add_en(w, tier1)
+    return pack_validb(tier1)
+
+
+def build_capitals(
+    lang: str,
+    vocab_set: set[str],
+    cap_title: collections.Counter,
+    cap_lower: collections.Counter,
+    cap_allcaps: collections.Counter,
+    never_suggest: set[str],
+) -> tuple[bytes, int]:
+    fn_words = FUNCTION_WORDS[lang]
+    entries: dict[str, int] = {}
+    for w in vocab_set:
+        if w in fn_words or w in never_suggest:
+            continue
+        t = cap_title[w]
+        lo = cap_lower[w]
+        ac = cap_allcaps[w]
+        total = t + lo
+        if total < 15:
+            continue
+        if ac >= t:
+            continue  # Skip acronyms like США / СССР / API / HTTP
+        pct = min(100, max(0, round(100.0 * t / total)))
+        if pct >= 50:
+            entries[w] = pct
+    if lang == "en":
+        for w in EN_ALWAYS_CAPITAL:
+            if w in vocab_set:
+                entries[w] = 100
+
+    items = sorted(entries.items(), key=lambda kv: kv[0].encode("utf-8"))
+    out = bytearray()
+    prev_kb = b""
+    for w, pct in items:
+        kb = w.encode("utf-8")
+        assert kb > prev_kb
+        assert 50 <= pct <= 100
+        prev_kb = kb
+        out.extend(kb)
+        out.extend(f"\t{pct}\n".encode("ascii"))
+    return bytes(out), len(items)
+
+
+def build_never_suggest(
+    ru_candidates: set[str],
+    en_candidates: set[str],
+    blocked_en: set[str],
+) -> tuple[bytes, dict[str, set[str]]]:
+    ru_word_re = WORD["ru"].fullmatch
+    en_word_re = WORD["en"].fullmatch
+
+    ru_bad: set[str] = set()
+    for w in ru_candidates:
+        if ru_word_re(w) and taboo(w, "ru", blocked_en):
+            ru_bad.add(w)
+            if "ё" in w:
+                ru_bad.add(w.replace("ё", "е"))
+
+    en_bad: set[str] = set()
+    for w in blocked_en:
+        if en_word_re(w):
+            en_bad.add(w)
+    for w in en_candidates:
+        if en_word_re(w) and taboo(w, "en", blocked_en):
+            en_bad.add(w)
+
+    out = bytearray()
+    for lang, words in (("en", en_bad), ("ru", ru_bad)):
+        for w in sorted(words, key=lambda s: s.encode("utf-8")):
+            out.extend(f"{lang}\tswear\t{w}\n".encode("utf-8"))
+    return bytes(out), {"ru": ru_bad, "en": en_bad}
+
+
+# ------------------------ 100% Round-Trip Binary Verifiers ------------------------
+
+
+def verify_hextm(
+    data: bytes,
+    lang: str,
+    expected_vocab: list[str],
+    expected_pairs: list[tuple[int, int, int]],
+) -> None:
+    assert len(data) <= HEXTM_MAX_BYTES[lang], f"{lang}.hextm exceeds budget"
+    magic, version, word_count, pair_count, blob_bytes, alphabet, lang_bytes = struct.unpack_from("<4sIIIII4s", data, 0)
+    assert magic == b"HXTM" and struct.unpack_from("<I", data, 0)[0] == 0x4D545848
+    assert version == 3
+    assert word_count == len(expected_vocab)
+    assert pair_count == len(expected_pairs)
+    assert alphabet <= 254
+    assert lang_bytes == lang.encode("ascii").ljust(4, b"\x00")
+
+    pos = 28
+    code_to_char: dict[int, str] = {}
+    char_to_code: dict[str, int] = {}
+    char_to_base: dict[str, int] = {}
+    for _ in range(alphabet):
+        cp, code, base_code, reserved = struct.unpack_from("<IBBH", data, pos)
+        pos += 8
+        assert reserved == 0
+        assert 1 <= code <= alphabet and 1 <= base_code <= alphabet
+        ch = chr(cp)
+        code_to_char[code] = ch
+        char_to_code[ch] = code
+        char_to_base[ch] = base_code
+
+    if lang == "ru":
+        assert char_to_base["й"] == char_to_code["й"], "CRITICAL: base('й') must equal code('й')!"
+        assert char_to_base["й"] != char_to_code["и"], "CRITICAL: 'й' must NOT fold to 'и'!"
+        assert char_to_base["ё"] == char_to_code["е"], "CRITICAL: base('ё') must equal code('е')!"
+        for ch, code in char_to_code.items():
+            if ch != "ё":
+                assert char_to_base[ch] == code, f"Unexpected baseCode for {ch!r}"
+    else:
+        for ch, code in char_to_code.items():
+            assert char_to_base[ch] == code, f"Unexpected EN baseCode for {ch!r}"
+
+    starts = struct.unpack_from(f"<{word_count + 1}I", data, pos)
+    pos += 4 * (word_count + 1)
+    assert starts[0] == 0 and starts[word_count] == blob_bytes
+
+    uni_costs = data[pos : pos + word_count]
+    pos += word_count
+    assert len(uni_costs) == word_count
+
+    pad = (-pos) & 3
+    assert data[pos : pos + pad] == b"\x00" * pad
+    pos += pad
+    assert pos % 4 == 0
+
+    pair_rows = struct.unpack_from(f"<{word_count + 1}I", data, pos)
+    pos += 4 * (word_count + 1)
+    assert pair_rows[0] == 0 and pair_rows[word_count] == pair_count
+
+    pair_words = struct.unpack_from(f"<{pair_count}I", data, pos) if pair_count else ()
+    pos += 4 * pair_count
+    pair_costs = data[pos : pos + pair_count]
+    pos += pair_count
+
+    blob = data[pos : pos + blob_bytes]
+    pos += blob_bytes
+    assert pos == len(data), f"Trailing bytes in {lang}.hextm: {len(data) - pos}"
+
+    prev_enc = b""
+    for i in range(word_count):
+        enc = blob[starts[i] : starts[i + 1]]
+        assert enc > prev_enc, f"HXTM vocab not strictly sorted at {i}"
+        prev_enc = enc
+        decoded = "".join(code_to_char[b] for b in enc)
+        assert decoded == expected_vocab[i], f"HXTM word mismatch at {i}: {decoded!r} != {expected_vocab[i]!r}"
+
+    unpacked_pairs = []
+    for a in range(word_count):
+        s, e = pair_rows[a], pair_rows[a + 1]
+        assert s <= e
+        prev_b = -1
+        for j in range(s, e):
+            b = pair_words[j]
+            assert 0 <= b < word_count and b > prev_b, f"HXTM bigram row {a} unsorted"
+            prev_b = b
+            unpacked_pairs.append((a, b, pair_costs[j]))
+    assert unpacked_pairs == expected_pairs, f"HXTM pairs round-trip mismatch for {lang}"
+
+
+def verify_validb(data: bytes, expected_words_utf8: list[bytes]) -> None:
+    magic, version, word_count, page_count, page_size, restart_interval = struct.unpack_from("<4sIIIII", data, 0)
+    assert magic == b"HXVB"
+    assert version == 1
+    assert word_count == len(expected_words_utf8)
+    assert page_size == 1024 and restart_interval == 32
+
+    pos = 24
+    page_offsets = struct.unpack_from(f"<{page_count + 1}I", data, pos)
+    assert page_offsets[0] == 24 + 4 * (page_count + 1)
+    assert page_offsets[page_count] == len(data)
+
+    reconstructed: list[bytes] = []
+    for p in range(page_count):
+        p_start, p_end = page_offsets[p], page_offsets[p + 1]
+        assert p_start < p_end
+        cur = p_start
+        (fk_len,) = struct.unpack_from("<H", data, cur)
+        cur += 2
+        first_key = data[cur : cur + fk_len]
+        cur += fk_len
+        (inflated_size,) = struct.unpack_from("<I", data, cur)
+        cur += 4
+        compressed = data[cur:p_end]
+        body = zlib.decompress(compressed, -15)
+        assert len(body) == inflated_size
+
+        count, restart_count = struct.unpack_from("<HH", body, 0)
+        assert restart_count == (count + restart_interval - 1) // restart_interval
+        restarts = struct.unpack_from(f"<{restart_count}H", body, 4)
+        bpos = 4 + 2 * restart_count
+        prev = b""
+        for idx in range(count):
+            if idx % restart_interval == 0:
+                assert bpos == restarts[idx // restart_interval]
+                prev = b""
+            plen = body[bpos]
+            slen = body[bpos + 1]
+            bpos += 2
+            if idx % restart_interval == 0:
+                assert plen == 0
+            wb = prev[:plen] + body[bpos : bpos + slen]
+            bpos += slen
+            if idx == 0:
+                assert wb == first_key
+            reconstructed.append(wb)
+            prev = wb
+        assert bpos == len(body)
+
+    assert reconstructed == expected_words_utf8, "HXVB round-trip word list mismatch"
+    for i in range(1, len(reconstructed)):
+        assert reconstructed[i - 1] < reconstructed[i], "HXVB words not strictly sorted by UTF-8 bytes"
+
+
+def verify_hxtr(
+    data: bytes,
+    hextm_bytes: bytes,
+    expected_pair_count: int,
+    expected_word_count: int,
+    expected_trigrams: list[tuple[int, int, int]],
+) -> None:
+    magic, version, pair_count, tri_count, hash_prefix = struct.unpack_from("<4sIII16s", data, 0)
+    assert magic == b"HXTR" and struct.unpack_from("<I", data, 0)[0] == 0x52545848
+    assert version == 1
+    assert pair_count == expected_pair_count
+    assert tri_count == len(expected_trigrams)
+    assert hash_prefix == hashlib.sha256(hextm_bytes).digest()[:16]
+
+    pos = 32
+    tri_rows = struct.unpack_from(f"<{pair_count + 1}I", data, pos)
+    pos += 4 * (pair_count + 1)
+    assert tri_rows[0] == 0 and tri_rows[pair_count] == tri_count
+
+    tri_third = struct.unpack_from(f"<{tri_count}I", data, pos) if tri_count else ()
+    pos += 4 * tri_count
+    tri_costs = data[pos : pos + tri_count]
+    pos += tri_count
+    assert pos == len(data), f"Trailing bytes in HXTR: {len(data) - pos}"
+
+    unpacked = []
+    for pidx in range(pair_count):
+        s, e = tri_rows[pidx], tri_rows[pidx + 1]
+        assert s <= e
+        prev_c = -1
+        for j in range(s, e):
+            c = tri_third[j]
+            assert 0 <= c < expected_word_count and c > prev_c, f"HXTR row {pidx} unsorted"
+            prev_c = c
+            unpacked.append((pidx, c, tri_costs[j]))
+    assert unpacked == expected_trigrams, "HXTR round-trip mismatch"
+
+
+def write_or_check(path: Path, data: bytes, check_only: bool) -> None:
+    if check_only:
+        if not path.exists() or path.read_bytes() != data:
+            raise SystemExit(f"Asset mismatch: {path}")
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("source_dir", type=Path, help="directory with pinned corpus & dictionary files")
+    parser.add_argument("--download", action="store_true", help="download missing pinned source files first")
+    parser.add_argument("--check", action="store_true", help="verify generated assets match files on disk")
+    args = parser.parse_args()
+
+    if args.download:
+        download_missing(args.source_dir)
+    verify_sources(args.source_dir)
+
+    blocked_en = load_blocked_en(args.source_dir)
+    ru_yo_map, eyo_all_forms = build_ru_yo(args.source_dir)
+    ru_yo_bytes = encode_ru_yo(ru_yo_map)
+    ru_words_lower, ru_words_all = load_russian_words(args.source_dir)
+
+    repo_aosp = {
+        "ru": load_repo_wordlist(DICT_DIR / "ru-aosp.txt", "ru"),
+        "en": load_repo_wordlist(DICT_DIR / "en-aosp.txt", "en"),
+    }
+    repo_freq = {
+        "ru": load_repo_wordlist(DICT_DIR / "ru.txt", "ru"),
+        "en": load_repo_wordlist(DICT_DIR / "en.txt", "en"),
+    }
+
+    # Step 1: Carve held-out Tatoeba sentences BEFORE counting any n-grams
+    heldout_keys: dict[str, set[str]] = {}
+    heldout_outputs: dict[Path, bytes] = {}
+    for lang in ("ru", "en"):
+        gz_bytes, keys, count = carve_heldout(args.source_dir, lang, blocked_en)
+        heldout_keys[lang] = keys
+        heldout_outputs[GATE_DIR / f"{lang}-heldout.tsv.gz"] = gz_bytes
+        print(f"heldout {lang}: {count} sentences carved ({len(gz_bytes)} bytes)", file=sys.stderr, flush=True)
+
+    # Step 2: Pass 1 unigrams + capitalization stats for both languages
+    p1 = {}
+    for lang in ("ru", "en"):
+        p1[lang] = pass1_unigrams_and_capitals(args.source_dir, lang, heldout_keys[lang])
+
+    # Step 3: Build never-suggest.tsv from full RU/EN word universes
+    ru_universe = set(p1["ru"][0].keys()) | set(repo_aosp["ru"]) | set(repo_freq["ru"]) | ru_words_all
+    en_universe = set(p1["en"][0].keys()) | set(repo_aosp["en"]) | set(repo_freq["en"]) | blocked_en
+    never_suggest_bytes, never_suggest_sets = build_never_suggest(ru_universe, en_universe, blocked_en)
+    del ru_universe, en_universe
+
+    # Step 4: Build clean reference dicts for vocab gating
+    clean_dict = {
+        "ru": (ru_words_all | set(repo_aosp["ru"]) | eyo_all_forms | SINGLE["ru"]) - RU_HYPHEN_DROPPED - RU_TYPO_TRAPS,
+        "en": (set(repo_aosp["en"]) | SINGLE["en"]) - EN_BROKEN_CONTRACTIONS - EN_CONTRACTIONS_STRIPPED - EN_TYPO_TRAPS,
+    }
+    for w in list(clean_dict["ru"]):
+        if "ё" in w:
+            clean_dict["ru"].add(w.replace("ё", "е"))
+
+    typing_outputs: dict[str, bytes] = {
+        "ru.yo": ru_yo_bytes,
+        "never-suggest.tsv": never_suggest_bytes,
+    }
+    summary_lines = [
+        f"ru.yo: {len(ru_yo_map)} entries, {len(ru_yo_bytes):,} bytes",
+        f"never-suggest.tsv: ru={len(never_suggest_sets['ru'])}, en={len(never_suggest_sets['en'])}, {len(never_suggest_bytes):,} bytes",
+    ]
+
+    # Step 5: Per-language HXTM v3, HXTR v1, HXVB v1, .capitals + 100% round-trip verification
+    for lang in ("ru", "en"):
+        uni_raw, uni_edited, uni_weighted, cap_title, cap_lower, cap_allcaps, corpus_scales = p1[lang]
+        alpha_table, char_to_code, _ = build_alphabet(lang)
+        vocab, word_idx, uni_probs, uni_costs = select_hextm_vocab(
+            lang,
+            uni_raw,
+            uni_edited,
+            uni_weighted,
+            clean_dict[lang],
+            repo_aosp[lang],
+            repo_freq[lang],
+            never_suggest_sets[lang],
+            ru_yo_map if lang == "ru" else {},
+            char_to_code,
+        )
+
+        # Pass 2a -> HXTM v3
+        bi_packed, bi_out_total = pass2_bigrams(args.source_dir, lang, heldout_keys[lang], word_idx, corpus_scales)
+        hextm_bytes, pair_lookup, pair_prob, expected_pairs = build_hextm(
+            lang, alpha_table, char_to_code, vocab, uni_probs, uni_costs, bi_packed, bi_out_total
+        )
+        del bi_packed, bi_out_total
+        gc.collect()
+        verify_hextm(hextm_bytes, lang, vocab, expected_pairs)
+        pair_count = len(expected_pairs)
+        pair_b_by_idx = [b for _, b, _ in expected_pairs]
+        del expected_pairs
+
+        # Pass 2b -> HXTR v1
+        tri_packed, tri_out_total = pass2b_trigrams(
+            args.source_dir, lang, heldout_keys[lang], word_idx, pair_lookup, corpus_scales
+        )
+        hxtr_bytes, expected_tri = build_hxtr(
+            lang, hextm_bytes, pair_count, pair_b_by_idx, pair_prob, uni_probs, tri_packed, tri_out_total
+        )
+        del tri_packed, tri_out_total, pair_lookup, pair_prob, pair_b_by_idx
+        gc.collect()
+        verify_hxtr(hxtr_bytes, hextm_bytes, pair_count, len(vocab), expected_tri)
+        tri_count = len(expected_tri)
+        del expected_tri
+
+        # HXVB v1
+        validb_bytes, validb_words_utf8 = build_validb_for_lang(
+            lang,
+            vocab,
+            uni_raw,
+            uni_edited,
+            repo_aosp[lang],
+            repo_freq[lang],
+            ru_words_lower if lang == "ru" else set(),
+            ru_words_all if lang == "ru" else set(),
+            ru_yo_map if lang == "ru" else {},
+        )
+        verify_validb(validb_bytes, validb_words_utf8)
+        validb_count = len(validb_words_utf8)
+        del validb_words_utf8
+
+        # .capitals
+        cap_bytes, cap_count = build_capitals(
+            lang, set(vocab), cap_title, cap_lower, cap_allcaps, never_suggest_sets[lang]
+        )
+
+        typing_outputs[f"{lang}.hextm"] = hextm_bytes
+        typing_outputs[f"{lang}.hxtr"] = hxtr_bytes
+        typing_outputs[f"{lang}.validb"] = validb_bytes
+        typing_outputs[f"{lang}.capitals"] = cap_bytes
+
+        summary_lines.extend([
+            f"{lang}.hextm: {len(vocab):,} words, {pair_count:,} bigrams, {len(hextm_bytes):,} bytes (verified)",
+            f"{lang}.hxtr: {tri_count:,} trigrams, {len(hxtr_bytes):,} bytes (verified)",
+            f"{lang}.validb: {validb_count:,} words, {len(validb_bytes):,} bytes (verified)",
+            f"{lang}.capitals: {cap_count:,} entries, {len(cap_bytes):,} bytes",
+        ])
+
+    # Step 6: SHA256SUMS for app/src/main/assets/typing/
+    sha_lines = []
+    for fname in sorted(typing_outputs):
+        digest = hashlib.sha256(typing_outputs[fname]).hexdigest()
+        sha_lines.append(f"{digest}  {fname}\n")
+    typing_outputs["SHA256SUMS"] = "".join(sha_lines).encode("ascii")
+
+    # Step 7: Write or verify all output files
+    for path, data in heldout_outputs.items():
+        write_or_check(path, data, args.check)
+    for fname, data in typing_outputs.items():
+        write_or_check(OUT_DIR / fname, data, args.check)
+
+    print("\n=== Typing Model Build Summary ===", file=sys.stderr)
+    for line in summary_lines:
+        print("  " + line, file=sys.stderr)
+    print("\n=== SHA256SUMS ===", file=sys.stderr)
+    sys.stderr.write(typing_outputs["SHA256SUMS"].decode("ascii"))
+
+
+if __name__ == "__main__":
+    main()

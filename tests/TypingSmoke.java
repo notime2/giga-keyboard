@@ -211,6 +211,11 @@ public final class TypingSmoke {
         System.out.println("Letter symbol table passed");
         checkThemePalette();
         checkNextWords(Path.of(args[0], "next-words.bin"), Path.of(args[1]));
+        if (args.length >= 3 && Files.isDirectory(Path.of(args[2]))) {
+            checkTypingAutocorrect(Path.of(args[2]), Path.of(args[0]));
+        }
+        checkAdaptiveTouch();
+        checkAdaptiveSwipe();
     }
 
     private static double luminance(int argb) {
@@ -331,5 +336,388 @@ public final class TypingSmoke {
         require(i != null && Arrays.asList(i).contains("I"), "EN start offers capital I " + Arrays.toString(i));
         require(lexicon.following("I\u2019m ", 4, true, false) == lexicon.following("i'm ", 4, true, false), "curly apostrophe");
         System.out.println("Next-word table: " + count + " parity cases, " + shown + " with suggestions, edge cases passed");
+    }
+
+    private static SpatialDecoder.KeyGrid buildGrid(boolean russian) {
+        String[] rows = russian
+            ? new String[]{"йцукенгшщзхъ", "фывапролджэ", "ячсмитьбю"}
+            : new String[]{"qwertyuiop", "asdfghjkl", "zxcvbnm"};
+        double boardW = 1080.0, keyH = 128.0, margin = 6.0, rowStep = keyH + 2 * margin;
+        HashMap<Character, SpatialDecoder.KeyPoint> map = new HashMap<>();
+        double pitchX = boardW / rows[1].length();
+        double maxY = 0;
+        for (int r = 0; r < 3; r++) {
+            double totalUnits = rows[r].length() + (r == 2 ? 2.6 : 0.0);
+            double kw = boardW / totalUnits;
+            double startX = r == 2 ? 1.3 * kw : 0.0;
+            double cy = margin + r * rowStep + keyH * 0.5;
+            if (cy + keyH * 0.5 > maxY) maxY = cy + keyH * 0.5;
+            for (int i = 0; i < rows[r].length(); i++) {
+                map.put(rows[r].charAt(i), new SpatialDecoder.KeyPoint(startX + (i + 0.5) * kw, cy));
+            }
+        }
+        SpatialDecoder.KeyRect space = new SpatialDecoder.KeyRect(boardW * 0.28, margin + 3 * rowStep,
+            boardW * 0.68, margin + 3 * rowStep + keyH);
+        return new SpatialDecoder.KeyGrid(map, pitchX, rowStep, space, maxY);
+    }
+
+    private static List<SpatialDecoder.Tap> centerTaps(String raw, SpatialDecoder.KeyGrid grid,
+                                                       AutocorrectEngine eng, boolean ru, boolean autoYo) {
+        List<SpatialDecoder.Tap> out = new ArrayList<>(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            char low = Character.toLowerCase(raw.charAt(i));
+            if (low == 'ё') {
+                out.add(eng.scoreExplicitTap(ru, 'ё'));
+                continue;
+            }
+            SpatialDecoder.KeyPoint p = grid.centres.get(low);
+            out.add(p != null ? eng.scoreTap(ru, grid, p.x, p.y, autoYo) : eng.scoreExplicitTap(ru, low));
+        }
+        return out;
+    }
+
+    private static TypingModel loadTypingModel(Path dir, boolean ru) throws IOException {
+        String lang = ru ? "ru" : "en";
+        TypingModel base = TypingModel.fromPath(dir.resolve(lang + ".hextm"));
+        CompactValidWords valid = CompactValidWords.fromPath(dir.resolve(lang + ".validb"));
+        TypingModel.CapitalsTable caps = TypingModel.CapitalsTable.fromPath(dir.resolve(lang + ".capitals"));
+        TypingModel.NeverSuggest never = TypingModel.NeverSuggest.fromPath(dir.resolve("never-suggest.tsv"), lang);
+        TypingModel.UnambiguousYo yo = ru ? TypingModel.UnambiguousYo.fromPath(dir.resolve("ru.yo")) : null;
+        return base.withTables(valid, caps, never, yo);
+    }
+
+    private static void checkTypingAutocorrect(Path typingDir, Path dictsDir) throws IOException {
+        TypingModel ru = loadTypingModel(typingDir, true);
+        TrigramModel ruTri = TrigramModel.fromPath(typingDir.resolve("ru.hxtr"));
+        TypingModel en = loadTypingModel(typingDir, false);
+        TrigramModel enTri = TrigramModel.fromPath(typingDir.resolve("en.hxtr"));
+
+        require(ru.isRussian() && ru.wordCount() >= 40_000 && ru.pairCount() >= 50_000, "RU hextm counts");
+        require(!en.isRussian() && en.wordCount() >= 30_000 && en.pairCount() >= 50_000, "EN hextm counts");
+        require(ruTri.matches(ru) && ruTri.trigramCount() >= 50_000, "RU hxtr matches hash");
+        require(enTri.matches(en) && enTri.trigramCount() >= 50_000, "EN hxtr matches hash");
+
+        // Critical Cyrillic invariant: 'й' must NOT collapse onto 'и'; 'ё' maps base to 'е'.
+        require(ru.code('й') > 0 && ru.baseCode(ru.code('й')) == ru.code('й')
+            && ru.code('й') != ru.code('и'), "RU й stays distinct from и");
+        require(ru.code('ё') > 0 && ru.baseCode(ru.code('ё')) == ru.code('е'), "RU ё maps base to е");
+
+        // CompactValidWords contains long Russian inflections outside top-60K head.
+        require(ru.isKnownWord("достопримечательностями"), "RU validb knows long inflection");
+        require(ru.isKnownWord("воспользовавшись"), "RU validb knows participle");
+        require(en.isKnownWord("deterministic"), "EN validb knows deterministic");
+
+        // Unambiguous ё restoration vs homograph exclusion
+        require("ещё".equals(ru.restoreUnambiguousYo("еще")), "еще -> ещё");
+        require("ёлка".equals(ru.restoreUnambiguousYo("елка")), "елка -> ёлка");
+        require("чёрный".equals(ru.restoreUnambiguousYo("черный")), "черный -> чёрный");
+        for (String homograph : new String[]{"все", "небо", "сел", "лет", "берет", "осел", "мел",
+                "весел", "узнаем", "передохнем", "совершенный", "падеж", "звезды", "тема"}) {
+            require(ru.restoreUnambiguousYo(homograph) == null, "homograph must stay null: " + homograph);
+        }
+
+        // TokenPolicy guards
+        require(TokenPolicy.shouldSkipToken("https://example.com", ""), "skip URL");
+        require(TokenPolicy.shouldSkipToken("foo_bar", ""), "skip snake_case");
+        require(TokenPolicy.shouldSkipToken("getElementById", ""), "skip camelCase");
+        require(TokenPolicy.shouldSkipToken("NASA", ""), "skip ALL-CAPS");
+        require(TokenPolicy.shouldSkipToken("v0.8.8", ""), "skip version");
+        require(TokenPolicy.hasTechnicalPrecedingContext("https://"), "tech prefix https://");
+        require(TokenPolicy.hasTechnicalPrecedingContext("user@"), "tech prefix email");
+        require("later Mary".equals(TokenPolicy.tryShiftedSplit("laterMary", en)), "shifted split EN");
+        require("потом Маша".equals(TokenPolicy.tryShiftedSplit("потомМаша", ru)), "shifted split RU");
+
+        AutocorrectEngine eng = new AutocorrectEngine();
+        eng.setRussianModel(ru, ruTri);
+        eng.setEnglishModel(en, enTri);
+        SpatialDecoder.KeyGrid ruGrid = buildGrid(true);
+        SpatialDecoder.KeyGrid enGrid = buildGrid(false);
+
+        // RU typo, hyphen, auto_yo OFF vs ON, homograph preservation
+        AutocorrectEngine.BoundaryDecision dPrivkt = eng.decideOnBoundary(
+            "привкт", centerTaps("привкт", ruGrid, eng, true, false), "", true, false, null);
+        require("привет".equals(dPrivkt.replacement), "привкт -> привет, got " + dPrivkt.replacement);
+
+        AutocorrectEngine.BoundaryDecision dChtoto = eng.decideOnBoundary(
+            "чтото", centerTaps("чтото", ruGrid, eng, true, false), "", true, false, null);
+        require("что-то".equals(dChtoto.replacement), "чтото -> что-то, got " + dChtoto.replacement);
+
+        AutocorrectEngine.BoundaryDecision dYoOff = eng.decideOnBoundary(
+            "еще", centerTaps("еще", ruGrid, eng, true, false), "", true, false, null);
+        require(dYoOff.replacement == null, "еще stays untouched with auto_yo=false, got " + dYoOff.replacement);
+
+        AutocorrectEngine.BoundaryDecision dYoOn = eng.decideOnBoundary(
+            "еще", centerTaps("еще", ruGrid, eng, true, true), "", true, true, null);
+        require("ещё".equals(dYoOn.replacement), "еще -> ещё with auto_yo=true, got " + dYoOn.replacement);
+
+        AutocorrectEngine.BoundaryDecision dVseOn = eng.decideOnBoundary(
+            "все", centerTaps("все", ruGrid, eng, true, true), "", true, true, null);
+        require(dVseOn.replacement == null, "все homograph untouched with auto_yo=true, got " + dVseOn.replacement);
+
+        // EN typo, contraction, capitalization, session suppression
+        AutocorrectEngine.BoundaryDecision dTeh = eng.decideOnBoundary(
+            "teh", centerTaps("teh", enGrid, eng, false, false), "", false, false, null);
+        require("the".equals(dTeh.replacement), "teh -> the, got " + dTeh.replacement);
+
+        AutocorrectEngine.BoundaryDecision dDont = eng.decideOnBoundary(
+            "dont", centerTaps("dont", enGrid, eng, false, false), "i ", false, false, null);
+        require("don't".equals(dDont.replacement), "dont -> don't, got " + dDont.replacement);
+
+        AutocorrectEngine.BoundaryDecision dIm = eng.decideOnBoundary(
+            "im", centerTaps("im", enGrid, eng, false, false), "", false, false, null);
+        require("I'm".equals(dIm.replacement), "im -> I'm, got " + dIm.replacement);
+
+        AutocorrectEngine.BoundaryDecision dI = eng.decideOnBoundary(
+            "i", centerTaps("i", enGrid, eng, false, false), "when ", false, false, null);
+        require("I".equals(dI.replacement), "i -> I, got " + dI.replacement);
+
+        eng.suppress("teh", "the");
+        AutocorrectEngine.BoundaryDecision dSup = eng.decideOnBoundary(
+            "teh", centerTaps("teh", enGrid, eng, false, false), "", false, false, null);
+        require(dSup.replacement == null, "session suppression blocks re-correcting teh->the");
+        eng.clearSuppressions();
+
+        // Personal dictionary protects custom words
+        WordTable personalRu = WordTable.ofStrings(Set.of("фдя"));
+        AutocorrectEngine.BoundaryDecision dPers = eng.decideOnBoundary(
+            "фдя", centerTaps("фдя", ruGrid, eng, true, false), "", true, personalRu, WordTable.EMPTY, false, null);
+        require(dPers.replacement == null, "personal word is not overwritten: " + dPers.replacement);
+
+        // Retroactive pre-flight & Stage-2 EN form->from transposition
+        List<SpatialDecoder.Tap> formTaps = centerTaps("form", enGrid, eng, false, false);
+        List<RetroactiveRepair.Candidate> formCands = RetroactiveRepair.snapshotTapCandidates("form", formTaps, en);
+        RetroactiveRepair.FinishedWord fwForm = new RetroactiveRepair.FinishedWord(
+            "form", "form", en.indexOf("form"), en.indexOf("it"), en.indexOf("is"), " ", false, false, formCands, 1L);
+        String retroFrom = eng.checkRetroactive(fwForm, "the", false, false);
+        require("from".equals(retroFrom), "Stage-2 retro 'it is form the' -> from, got " + retroFrom);
+        require(RetroactiveRepair.validatePreFlight("it is form the ", fwForm, "the", " ", " "), "retro preflight passes");
+        require(!RetroactiveRepair.validatePreFlight("it is farm the ", fwForm, "the", " ", " "), "retro preflight rejects mismatch");
+
+        // SwipeDecoder contextual ranking
+        WordTable ruTable = SwipeDecoder.mergedTable(
+            Files.newBufferedReader(dictsDir.resolve("ru.txt"), StandardCharsets.UTF_8),
+            Files.newBufferedReader(dictsDir.resolve("ru-aosp.txt"), StandardCharsets.UTF_8), true);
+        SwipeDecoder sw = new SwipeDecoder(ruTable, geometry(true));
+        SwipeDecoder.Result swRes = sw.rankWithContext(
+            trace("привет", geometry(true), false), WordTable.EMPTY, WordTable.EMPTY, ru, ruTri, -1, -1);
+        require(swRes.stripWords.length > 0 && "привет".equals(swRes.stripWords[0]), "contextual swipe matches привет");
+
+        // Swipe post-processing: unambiguous ё restoration (behind autoYo) + .capitals
+        require("еще".equals(eng.formatSwipeWord("еще", true, false, false, true, false)), "swipe autoYo=OFF keeps еще");
+        require("ещё".equals(eng.formatSwipeWord("еще", true, false, false, true, true)), "swipe autoYo=ON restores ещё");
+        require("Ещё".equals(eng.formatSwipeWord("еще", true, true, false, true, true)), "swipe autoYo=ON + shift -> Ещё");
+        require("ЕЩЁ".equals(eng.formatSwipeWord("еще", true, true, true, true, true)), "swipe autoYo=ON + CapsLock -> ЕЩЁ");
+        require("все".equals(eng.formatSwipeWord("все", true, false, false, true, true)), "swipe homograph все untouched");
+        require("небо".equals(eng.formatSwipeWord("небо", true, false, false, true, true)), "swipe homograph небо untouched");
+        require("Monday".equals(eng.formatSwipeWord("monday", false, false, false, true, false)), "swipe EN .capitals monday->Monday");
+        require("I'm".equals(eng.formatSwipeWord("i'm", false, false, false, true, false)), "swipe EN .capitals i'm->I'm");
+        require("monday".equals(eng.formatSwipeWord("monday", false, false, false, false, false)), "swipe .capitals OFF keeps monday");
+
+        System.out.println("TypingModel, CompactValidWords, TrigramModel, SpatialDecoder, TokenPolicy, RetroactiveRepair passed");
+    }
+
+    private static TouchPlane buildPlane(boolean russian) {
+        String[] rows = russian
+            ? new String[]{"йцукенгшщзхъ", "фывапролджэ", "ячсмитьбю"}
+            : new String[]{"qwertyuiop", "asdfghjkl", "zxcvbnm"};
+        int count = 0;
+        for (String r : rows) count += r.length();
+        char[] letters = new char[count];
+        TouchPlane.Rect[] caps = new TouchPlane.Rect[count];
+        int[] rowIdx = new int[count];
+        double boardW = 1080.0, keyH = 128.0, margin = 6.0, rowStep = keyH + 2 * margin;
+        int k = 0;
+        for (int r = 0; r < 3; r++) {
+            double totalUnits = rows[r].length() + (r == 2 ? 2.6 : 0.0);
+            double kw = boardW / totalUnits;
+            double startX = r == 2 ? 1.3 * kw : 0.0;
+            double top = margin + r * rowStep;
+            for (int i = 0; i < rows[r].length(); i++) {
+                double left = startX + i * kw + 2;
+                letters[k] = rows[r].charAt(i);
+                caps[k] = new TouchPlane.Rect(left, top, left + kw - 4, top + keyH);
+                rowIdx[k] = r;
+                k++;
+            }
+        }
+        return TouchPlane.fromCaps((russian ? "ru" : "en") + ":1080x420:b", letters, caps, rowIdx);
+    }
+
+    private static void checkAdaptiveTouch() {
+        Random rng = new Random(12345L);
+        for (boolean ru : new boolean[]{true, false}) {
+            TouchPlane plane = buildPlane(ru);
+            int n = plane.count();
+            double[] ox = new double[n];
+            double[] oy = new double[n];
+            for (int trial = 0; trial < 80; trial++) {
+                for (int i = 0; i < n; i++) {
+                    if (trial == 0) { ox[i] = (i % 2 == 0) ? 0.5 : -0.5; oy[i] = (plane.rows[i] % 2 == 0) ? 0.6 : -0.6; }
+                    else { ox[i] = (rng.nextDouble() - 0.5) * 1.4; oy[i] = (rng.nextDouble() - 0.5) * 1.6; }
+                }
+                AdaptiveTouchModel.separate(plane, ox, oy);
+                for (int i = 0; i < n; i++) {
+                    require(Math.abs(ox[i]) <= AdaptiveTouchModel.MAX_OFFSET_X + 1e-9, "ox bound violated");
+                    require(Math.abs(oy[i]) <= AdaptiveTouchModel.MAX_OFFSET_Y + 1e-9, "oy bound violated");
+                }
+                for (int i = 0; i < plane.horizPairCount(); i++) {
+                    int l = plane.horizLeft(i), r = plane.horizRight(i);
+                    double gap = (plane.caps[r].centerX() + ox[r] * plane.pitchX)
+                        - (plane.caps[l].centerX() + ox[l] * plane.pitchX);
+                    require(gap >= AdaptiveTouchModel.MIN_HORIZ_GAP * plane.pitchX - 1e-6, "horiz gap violated: " + gap);
+                }
+                for (int i = 0; i < plane.stackedPairCount(); i++) {
+                    int u = plane.stackedUpper(i), d = plane.stackedLower(i);
+                    double gap = (plane.caps[d].centerY() + oy[d] * plane.pitchY)
+                        - (plane.caps[u].centerY() + oy[u] * plane.pitchY);
+                    require(gap >= AdaptiveTouchModel.MIN_VERT_GAP * plane.pitchY - 1e-6, "vert gap violated: " + gap);
+                }
+                // Idempotent on already-valid offsets
+                double[] ox2 = ox.clone(), oy2 = oy.clone();
+                AdaptiveTouchModel.separate(plane, ox2, oy2);
+                require(Arrays.equals(ox, ox2) && Arrays.equals(oy, oy2), "separate must be idempotent on valid offsets");
+            }
+        }
+
+        // 150-tap / 2-session gate + binary round-trip + CRC check
+        TouchPlane ruPlane = buildPlane(true);
+        AdaptiveTouchModel model = new AdaptiveTouchModel();
+        model.startSession();
+        for (int i = 0; i < 140; i++) {
+            int slot = i % ruPlane.count();
+            double cx = ruPlane.caps[slot].centerX() + 0.16 * ruPlane.pitchX;
+            double cy = ruPlane.caps[slot].centerY() + 0.14 * ruPlane.pitchY;
+            model.recordTap(ruPlane, ruPlane.letters[slot], cx, cy);
+        }
+        require(!model.isActive(ruPlane), "not active before 150 taps / 2 sessions");
+        model.startSession();
+        for (int i = 0; i < 60; i++) {
+            int slot = i % ruPlane.count();
+            double cx = ruPlane.caps[slot].centerX() + 0.16 * ruPlane.pitchX;
+            double cy = ruPlane.caps[slot].centerY() + 0.14 * ruPlane.pitchY;
+            model.recordTap(ruPlane, ruPlane.letters[slot], cx, cy);
+        }
+        require(model.isActive(ruPlane), "active after 200 consistently offset taps across 2 sessions");
+
+        byte[] blob = model.encode();
+        require(blob.length == AdaptiveTouchModel.BINARY_SIZE, "fixed 3012-byte adaptive blob");
+        AdaptiveTouchModel decoded = AdaptiveTouchModel.decode(blob);
+        require(decoded != null && decoded.isActive(ruPlane), "adaptive binary round-trip preserves active state");
+        blob[20] ^= 0x55;
+        require(AdaptiveTouchModel.decode(blob) == null, "corrupted CRC rejected");
+
+        // AdaptiveTouchLabels protected field and delayed confirmation
+        AdaptiveTouchModel m2 = new AdaptiveTouchModel();
+        AdaptiveTouchLabels labels = new AdaptiveTouchLabels(m2);
+        labels.setProtectedField(true);
+        labels.onLetterTap(ruPlane, 'п', ruPlane.caps[ruPlane.slotOf('п')].centerX(), ruPlane.caps[ruPlane.slotOf('п')].centerY(), 1000L);
+        labels.onWordCommitted(ruPlane, "привет", true, false, 1100L);
+        labels.onLetterTap(ruPlane, 'м', ruPlane.caps[ruPlane.slotOf('м')].centerX(), ruPlane.caps[ruPlane.slotOf('м')].centerY(), 1200L);
+        require(m2.tapCount(ruPlane) == 0, "protected field never learns");
+
+        System.out.println("AdaptiveTouch: separate invariants, activation gate, 3012B binary CRC, labels passed");
+    }
+
+    private static void checkAdaptiveSwipe() {
+        TouchPlane ruPlane = buildPlane(true);
+        double scale = 10.0 / 1080.0;
+
+        // 1. 60-anchor / 2-session gate + exact trace rectification + dual grip regime recall
+        AdaptiveSwipeModel model = new AdaptiveSwipeModel();
+        model.startSession();
+        for (int i = 0; i < 40; i++) {
+            int s = i % ruPlane.count();
+            double sx = (ruPlane.caps[s].centerX() + 0.22 * ruPlane.pitchX) * scale;
+            double sy = (ruPlane.caps[s].centerY() + 0.24 * ruPlane.pitchY) * scale;
+            model.recordAnchor(ruPlane, scale, ruPlane.letters[s], sx, sy, 1.0);
+        }
+        require(!model.isActive(ruPlane), "adaptive swipe not active before 60 anchors / 2 sessions");
+
+        model.startSession();
+        for (int i = 0; i < 50; i++) {
+            int s = i % ruPlane.count();
+            double sx = (ruPlane.caps[s].centerX() + 0.22 * ruPlane.pitchX) * scale;
+            double sy = (ruPlane.caps[s].centerY() + 0.24 * ruPlane.pitchY) * scale;
+            model.recordAnchor(ruPlane, scale, ruPlane.letters[s], sx, sy, 1.0);
+        }
+        require(model.isActive(ruPlane) && model.activeRegime(ruPlane) == 0,
+            "adaptive swipe activates Regime 0 after 2 sessions");
+
+        // Rectifying a shifted point must land close to the stock key center
+        int pSlot = ruPlane.slotOf('п');
+        double stockX = ruPlane.caps[pSlot].centerX() * scale;
+        double stockY = ruPlane.caps[pSlot].centerY() * scale;
+        SwipeDecoder.Point shifted = new SwipeDecoder.Point(
+            (float) ((ruPlane.caps[pSlot].centerX() + 0.22 * ruPlane.pitchX) * scale),
+            (float) ((ruPlane.caps[pSlot].centerY() + 0.24 * ruPlane.pitchY) * scale));
+        List<SwipeDecoder.Point> rect = model.rectifyTrace(ruPlane, scale, List.of(shifted));
+        double errX = Math.abs(rect.get(0).x - stockX) / (ruPlane.pitchX * scale);
+        double errY = Math.abs(rect.get(0).y - stockY) / (ruPlane.pitchY * scale);
+        require(errX < 0.06 && errY < 0.06, "rectified point error too large: " + errX + ", " + errY);
+
+        // Opposite grip must drop Regime 0, learn Regime 1, and activate Regime 1
+        model.startSession();
+        for (int i = 0; i < 64; i++) {
+            int s = i % ruPlane.count();
+            double sx = (ruPlane.caps[s].centerX() - 0.22 * ruPlane.pitchX) * scale;
+            double sy = (ruPlane.caps[s].centerY() - 0.18 * ruPlane.pitchY) * scale;
+            model.recordAnchor(ruPlane, scale, ruPlane.letters[s], sx, sy, 1.0);
+        }
+        model.startSession();
+        for (int i = 0; i < 64; i++) {
+            int s = i % ruPlane.count();
+            double sx = (ruPlane.caps[s].centerX() - 0.22 * ruPlane.pitchX) * scale;
+            double sy = (ruPlane.caps[s].centerY() - 0.18 * ruPlane.pitchY) * scale;
+            model.recordAnchor(ruPlane, scale, ruPlane.letters[s], sx, sy, 1.0);
+        }
+        require(model.activeRegime(ruPlane) == 1, "opposite grip must activate Regime 1, got " + model.activeRegime(ruPlane));
+
+        // Returning to original grip snaps back to Regime 0 within 48 anchors (24 swipes)
+        for (int i = 0; i < 48; i++) {
+            int s = i % ruPlane.count();
+            double sx = (ruPlane.caps[s].centerX() + 0.22 * ruPlane.pitchX) * scale;
+            double sy = (ruPlane.caps[s].centerY() + 0.24 * ruPlane.pitchY) * scale;
+            model.recordAnchor(ruPlane, scale, ruPlane.letters[s], sx, sy, 1.0);
+        }
+        require(model.activeRegime(ruPlane) == 0, "returning to first grip must recall Regime 0");
+
+        // 2. Fixed 3044B binary serialization & CRC-32 check
+        byte[] blob = model.encode();
+        require(blob.length == AdaptiveSwipeModel.BINARY_SIZE, "fixed 3044-byte adaptive swipe blob");
+        AdaptiveSwipeModel decoded = AdaptiveSwipeModel.decode(blob);
+        require(decoded != null && decoded.isActive(ruPlane) && Arrays.equals(blob, decoded.encode()),
+            "adaptive swipe binary round-trip preserves state");
+        blob[32] ^= 0x3C;
+        require(AdaptiveSwipeModel.decode(blob) == null, "corrupted swipe CRC rejected");
+
+        // 3. AdaptiveSwipeLabels: protected field, backspace discard, delayed confirm, alternative chip
+        AdaptiveSwipeModel m2 = new AdaptiveSwipeModel();
+        AdaptiveSwipeLabels labels = new AdaptiveSwipeLabels(m2);
+        List<SwipeDecoder.Point> swipePrivet = List.of(
+            new SwipeDecoder.Point((float) (ruPlane.caps[ruPlane.slotOf('п')].centerX() * scale),
+                (float) (ruPlane.caps[ruPlane.slotOf('п')].centerY() * scale)),
+            new SwipeDecoder.Point((float) (ruPlane.caps[ruPlane.slotOf('т')].centerX() * scale),
+                (float) (ruPlane.caps[ruPlane.slotOf('т')].centerY() * scale)));
+        labels.setProtectedField(true);
+        labels.onSwipeCommitted(ruPlane, scale, swipePrivet, "привет", 1000L);
+        labels.confirmPending(ruPlane, 1500L);
+        require(m2.anchorCount(ruPlane) == 0, "protected field never learns swipe anchors");
+
+        labels.setProtectedField(false);
+        labels.onSwipeCommitted(ruPlane, scale, swipePrivet, "привет", 2000L);
+        labels.onBackspace();
+        labels.confirmPending(ruPlane, 2500L);
+        require(m2.anchorCount(ruPlane) == 0, "backspaced swipe is discarded");
+
+        labels.onSwipeCommitted(ruPlane, scale, swipePrivet, "привет", 3000L);
+        require(m2.anchorCount(ruPlane) == 0, "delayed confirmation waits for next word");
+        labels.confirmPending(ruPlane, 3500L);
+        require(m2.anchorCount(ruPlane) == 2, "confirmed swipe records start + end anchors");
+
+        labels.onSwipeCommitted(ruPlane, scale, swipePrivet, "привет", 4000L);
+        labels.onAlternativePicked(ruPlane, "пример", 4200L);
+        require(m2.anchorCount(ruPlane) >= 3, "picked alternative chip learns boundary anchor");
+
+        System.out.println("AdaptiveSwipe: two-level rectification, dual-regime recall, 3044B CRC, labels passed");
     }
 }

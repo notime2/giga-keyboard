@@ -10,6 +10,11 @@ final class SwipePrefs {
     private static final String STORE = "keyboard_options";
     private static final String SWIPE = "glide_typing";
     static final String NEXT_WORD_SUGGESTIONS = "next_word_suggestions";
+    static final String AUTOCORRECT = "autocorrect";
+    static final String AUTO_YO = "auto_yo";
+    static final String RETROACTIVE_REPAIR = "retroactive_repair";
+    static final String ADAPTIVE_TOUCH = "adaptive_touch";
+    static final String ADAPTIVE_TOUCH_RESET_GEN = "adaptive_touch_reset_gen";
     private static final String DELETE_WORDS = "delete_words";
     private static final String NUMBER_ROW = "number_row";
     private static final String LETTER_SYMBOLS = "letter_symbols";
@@ -42,6 +47,19 @@ final class SwipePrefs {
     }
 
     static void nextWordSuggestions(Context c, boolean value) { prefs(c).edit().putBoolean(NEXT_WORD_SUGGESTIONS,value).apply(); }
+    static boolean autocorrect(Context c) { return prefs(c).getBoolean(AUTOCORRECT, false); }
+    static void autocorrect(Context c, boolean value) { prefs(c).edit().putBoolean(AUTOCORRECT, value).apply(); }
+    static boolean autoYo(Context c) { return prefs(c).getBoolean(AUTO_YO, false); }
+    static void autoYo(Context c, boolean value) { prefs(c).edit().putBoolean(AUTO_YO, value).apply(); }
+    static boolean retroactiveRepair(Context c) { return prefs(c).getBoolean(RETROACTIVE_REPAIR, true); }
+    static void retroactiveRepair(Context c, boolean value) { prefs(c).edit().putBoolean(RETROACTIVE_REPAIR, value).apply(); }
+    static boolean adaptiveTouch(Context c) { return prefs(c).getBoolean(ADAPTIVE_TOUCH, false); }
+    static void adaptiveTouch(Context c, boolean value) { prefs(c).edit().putBoolean(ADAPTIVE_TOUCH, value).apply(); }
+    static int adaptiveTouchResetGen(Context c) { return prefs(c).getInt(ADAPTIVE_TOUCH_RESET_GEN, 0); }
+    static void bumpAdaptiveTouchReset(Context c) {
+        SharedPreferences options = prefs(c);
+        options.edit().putInt(ADAPTIVE_TOUCH_RESET_GEN, options.getInt(ADAPTIVE_TOUCH_RESET_GEN, 0) + 1).apply();
+    }
     static boolean deleteWords(Context c) { return prefs(c).getBoolean(DELETE_WORDS,false); }
     static void deleteWords(Context c, boolean value) { prefs(c).edit().putBoolean(DELETE_WORDS,value).apply(); }
     static boolean numberRow(Context c) { return prefs(c).getBoolean(NUMBER_ROW,false); }

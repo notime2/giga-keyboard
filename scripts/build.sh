@@ -69,7 +69,9 @@ if [[ "$FLAVOR" == preview ]]; then
 fi
 "$TOOLS/aapt2" link -I "$PLATFORM" --manifest "$MANIFEST" \
     --rename-manifest-package "$APP_ID" \
-    --custom-package com.dot.gigaime --java gen -A "$MAIN/assets" -o resources.apk res.zip "$@"
+    --custom-package com.dot.gigaime --java gen -A "$MAIN/assets" \
+    -0 .hextm -0 .validb -0 .hxtr -0 .capitals -0 .yo \
+    -o resources.apk res.zip "$@"
 find "$MAIN/java" gen "$CACHE/sherpa-onnx-2.0.3/sherpa-onnx/java-api/src/main/java" -name '*.java' -print0 |
     xargs -0 javac --release 11 -encoding UTF-8 -classpath "$PLATFORM" -d classes
 jar cf classes.jar -C classes .

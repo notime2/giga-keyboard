@@ -25,14 +25,17 @@ public final class ImeFlowTest extends Instrumentation {
     private static final String PASTE = "Вставить из буфера", NEXT_WORD = "Следующее слово: ";
     private UiAutomation ui;
     private FixtureActivity app;
-    private boolean holds, choices, comma, suggestions;
+    private boolean holds, choices, comma, suggestions, autocorrect;
     private boolean nextWordsOff;
+    private String acMode;
     private EditText field;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args); holds=args!=null && "holds".equals(args.getString("suite"));
         choices=args!=null && "choices".equals(args.getString("suite"));
         comma=args!=null && "comma".equals(args.getString("suite"));
         suggestions=args!=null && "suggestions".equals(args.getString("suite"));
+        autocorrect=args!=null && "autocorrect".equals(args.getString("suite"));
+        acMode=args!=null && args.getString("mode")!=null ? args.getString("mode") : "on";
         nextWordsOff=args!=null && "off".equals(args.getString("nextWords")); start();
     }
 
@@ -71,6 +74,11 @@ public final class ImeFlowTest extends Instrumentation {
                 out.putString("stream",nextWordsOff
                     ? "\nPASS: next words disabled; swipe and clipboard still work.\n"
                     : "\nPASS: RU/EN next words, Russian fallback, English texting continuation and capital I, live clipboard filtering and explicit selection paste, private editors and stale cursor/editor isolation.\n");
+                finish(-1,out); return;
+            }
+            if(autocorrect) {
+                testAutocorrect(acMode);
+                out.putString("stream","\nPASS: Android 15 live autocorrect ("+acMode+") verified.\n");
                 finish(-1,out); return;
             }
             focus(app.privateText);
@@ -350,6 +358,169 @@ public final class ImeFlowTest extends Instrumentation {
         expectQuiet("valid clipboard before "+kind,"");
         setClipboard(blocked);
         expectQuiet("blocked clipboard: "+kind,"",PASTE);
+    }
+    private void touchKey(String label) {
+        Rect r=find(label);
+        gesture(new Rect[]{r}, 40);
+        SystemClock.sleep(70);
+    }
+    private void touchWord(String word) {
+        for(int i=0;i<word.length();i++) {
+            String ch=word.substring(i,i+1);
+            AccessibilityNodeInfo node=visibleImeNode(keyboardWindows(), ch, ch.toUpperCase(java.util.Locale.ROOT));
+            if(node==null) node=findNode(ch, ch.toUpperCase(java.util.Locale.ROOT));
+            Rect r=new Rect(); node.getBoundsInScreen(r);
+            gesture(new Rect[]{r}, 40);
+            SystemClock.sleep(70);
+        }
+    }
+    private AccessibilityNodeInfo findAnyWindowNode(String... substrings) {
+        for(AccessibilityWindowInfo w : keyboardWindows()) {
+            AccessibilityNodeInfo hit = walkContains(w.getRoot(), substrings);
+            if(hit != null) return hit;
+        }
+        return null;
+    }
+    private AccessibilityNodeInfo walkContains(AccessibilityNodeInfo node, String... substrings) {
+        if(node == null) return null;
+        if(node.isVisibleToUser()) {
+            CharSequence t = node.getText();
+            if(t != null) {
+                String s = t.toString();
+                for(String sub : substrings) if(s.contains(sub)) return node;
+            }
+        }
+        for(int i=0;i<node.getChildCount();i++) {
+            AccessibilityNodeInfo hit = walkContains(node.getChild(i), substrings);
+            if(hit != null) return hit;
+        }
+        return null;
+    }
+    private AccessibilityNodeInfo findSwitchNear(int midY) {
+        AccessibilityNodeInfo best = null;
+        int bestD = 160;
+        for(AccessibilityWindowInfo w : keyboardWindows()) {
+            best = walkSwitchNear(w.getRoot(), midY, best, bestD);
+            if(best != null) {
+                Rect r = new Rect(); best.getBoundsInScreen(r);
+                bestD = Math.abs(r.centerY() - midY);
+            }
+        }
+        return best;
+    }
+    private AccessibilityNodeInfo walkSwitchNear(AccessibilityNodeInfo node, int midY,
+                                                 AccessibilityNodeInfo best, int bestD) {
+        if(node == null) return best;
+        if(node.isVisibleToUser() && node.getClassName() != null
+                && node.getClassName().toString().contains("Switch")) {
+            Rect r = new Rect(); node.getBoundsInScreen(r);
+            int d = Math.abs(r.centerY() - midY);
+            if(d < bestD) { best = node; bestD = d; }
+        }
+        for(int i=0;i<node.getChildCount();i++) {
+            best = walkSwitchNear(node.getChild(i), midY, best, bestD);
+            if(best != null) {
+                Rect r = new Rect(); best.getBoundsInScreen(r);
+                bestD = Math.abs(r.centerY() - midY);
+            }
+        }
+        return best;
+    }
+    private void setSetupSwitch(boolean wantChecked, String... labels) {
+        Intent i = new Intent();
+        i.setClassName("com.dot.gigamin.preview", "com.dot.gigaime.SetupActivity");
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        getTargetContext().startActivity(i);
+        SystemClock.sleep(1000);
+        for(int s=0; s<10; s++) {
+            AccessibilityNodeInfo label = findAnyWindowNode(labels);
+            if(label != null) {
+                Rect lr = new Rect(); label.getBoundsInScreen(lr);
+                AccessibilityNodeInfo sw = findSwitchNear(lr.centerY());
+                if(sw != null) {
+                    if(sw.isChecked() != wantChecked) {
+                        if(!sw.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                            Rect sr = new Rect(); sw.getBoundsInScreen(sr);
+                            gesture(new Rect[]{sr}, 40);
+                        }
+                        SystemClock.sleep(450);
+                    }
+                    Intent back = new Intent(getTargetContext(), FixtureActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+                    getTargetContext().startActivity(back);
+                    SystemClock.sleep(700);
+                    return;
+                }
+            }
+            // Scroll SetupActivity down
+            gesture(new Rect[]{new Rect(540,1600,540,1600), new Rect(540,700,540,700)}, 220);
+            SystemClock.sleep(350);
+        }
+        throw new AssertionError("SetupActivity Switch not found: " + String.join("/", labels));
+    }
+    private void resetAndFocus(EditText target) {
+        runOnMainSync(() -> {
+            target.clearFocus();
+            target.setText("");
+        });
+        SystemClock.sleep(150);
+        focus(target);
+        // Also tap the EditText center so Android 15 reliably brings up the IME window after Activity switch.
+        int[] loc = new int[2];
+        runOnMainSync(() -> target.getLocationOnScreen(loc));
+        gesture(new Rect[]{new Rect(loc[0] + 40, loc[1] + 20, loc[0] + 40, loc[1] + 20)}, 40);
+        SystemClock.sleep(500);
+    }
+    private void testAutocorrect(String mode) {
+        try {
+            // 1. Default / OFF state
+            setSetupSwitch(false, "Автокоррекция", "Autocorrect");
+            resetAndFocus(app.normal);
+            if(findNode("RU","EN").getText().toString().equals("EN")) tap("EN");
+            touchWord("привкт"); touchKey("Пробел");
+            expect("Привкт ");
+
+            // 2. Autocorrect ON, auto_yo OFF
+            setSetupSwitch(true, "Автокоррекция", "Autocorrect");
+            setSetupSwitch(false, "Восстанавливать «ё»", "Restore");
+            resetAndFocus(app.normal);
+            if(findNode("RU","EN").getText().toString().equals("EN")) tap("EN");
+            SystemClock.sleep(1200); // allow background AssetManager.openFd() mmap load
+
+            touchWord("привкт"); touchKey("Пробел");
+            expect("Привет ");
+            touchKey("Удалить");
+            expect("Привкт");
+
+            clear();
+            touchWord("чтото"); touchKey("Пробел");
+            touchWord("еще"); touchKey("Пробел");
+            expect("что-то еще ");
+
+            tap("RU");
+            SystemClock.sleep(1200); // warm EN mmap
+            clear();
+            touchWord("teh"); touchKey("Пробел");
+            touchWord("dont"); touchKey("Пробел");
+            expect("the don't ");
+
+            tap("EN");
+            SystemClock.sleep(300);
+            resetAndFocus(app.privateText);
+            touchWord("привкт"); touchKey("Пробел");
+            expect("привкт ");
+
+            // 3. Autocorrect ON + auto_yo ON: unambiguous 'еще'->'ещё', homograph 'все' preserved
+            setSetupSwitch(true, "Восстанавливать «ё»", "Restore");
+            resetAndFocus(app.normal);
+            if(findNode("RU","EN").getText().toString().equals("EN")) tap("EN");
+            touchWord("еще"); touchKey("Пробел");
+            touchWord("все"); touchKey("Пробел");
+            expect("Ещё все ");
+        } finally {
+            setSetupSwitch(false, "Восстанавливать «ё»", "Restore");
+            setSetupSwitch(false, "Автокоррекция", "Autocorrect");
+        }
     }
     private void spaceAfter(String word) {
         setText(word);
