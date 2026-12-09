@@ -41,12 +41,15 @@ final class SwipeDecoder {
     }
 
     private static final int STEPS = 20;
+    private static final float MAX_PRIMARY_SCORE = .95f;
+    private static final float RU_EXTRA_FREQUENCY_WEIGHT = 3f;
     private static final float CONTEXT_LM_SCALE = 0.035f;
     private static final double CONTEXT_GAIN_MIN = -1.0;
     private static final double CONTEXT_GAIN_MAX = 6.0;
 
     private static final class KeyGeometry {
         final int keyCount;
+        final boolean russian;
         final float[] keyX, keyY, keyDist;
         final int[] charToKey = new int[1106];
 
@@ -64,7 +67,8 @@ final class SwipeDecoder {
                 keyY[i] = p.y;
                 if (ch < charToKey.length) charToKey[ch] = i;
             }
-            if ('е' < charToKey.length && charToKey['е'] >= 0) charToKey['ё'] = charToKey['е'];
+            russian = keys.containsKey('е');
+            if (russian) charToKey['ё'] = charToKey['е'];
             keyDist = new float[keyCount * keyCount];
             for (int i = 0; i < keyCount; i++) {
                 for (int j = 0; j < keyCount; j++) {
@@ -156,7 +160,7 @@ final class SwipeDecoder {
                     if (i > 0) len += keyDist[tempKeys[i - 1] * kc + tempKeys[i]];
                 }
                 words[n] = word;
-                freqBonus[n] = Math.min(.20f, .011f * (float) Math.log1p(count));
+                freqBonus[n] = frequencyBonus(count);
                 pathLen[n] = len;
                 pathOffsets[n] = pPos;
                 pPos += m;
@@ -493,15 +497,16 @@ final class SwipeDecoder {
                 scores[slot] = total; words[slot] = word; break;
             }
         }
-        if (scores[0] >= .95f || words[0] == null) return Result.EMPTY;
+        if (scores[0] >= MAX_PRIMARY_SCORE || words[0] == null) return Result.EMPTY;
         int stripCount = 1;
-        float stripLimit = Math.max(.95f, scores[0] + .48f);
+        float stripLimit = Math.max(MAX_PRIMARY_SCORE, scores[0] + .48f);
         while (stripCount < 3 && words[stripCount] != null && scores[stripCount] <= stripLimit) stripCount++;
-        String[] stripWords = Arrays.copyOf(words, stripCount);
 
         int runnerCap = 0;
         float runnerLimit = Math.max(1.15f, scores[0] + .60f);
         for (int i = 1; i < maxSlots && words[i] != null && scores[i] <= runnerLimit; i++) runnerCap++;
+        if (geom.russian && stripCount > 1) promoteRussianCandidate(words, scores, stripCount, snap);
+        String[] stripWords = Arrays.copyOf(words, stripCount);
         String[] runnerUps = new String[runnerCap];
         float[] runnerDeltas = new float[runnerCap];
         for (int i = 0; i < runnerCap; i++) {
@@ -509,6 +514,37 @@ final class SwipeDecoder {
             runnerDeltas[i] = Math.max(0f, scores[i + 1] - scores[0]);
         }
         return new Result(stripWords, runnerUps, runnerDeltas);
+    }
+
+    private static float frequencyBonus(int count) {
+        return Math.min(.20f, .011f * (float) Math.log1p(count));
+    }
+
+    private void promoteRussianCandidate(String[] words, float[] scores, int stripCount, CustomSnapshot custom) {
+        for (int i = 0; i < stripCount; i++) {
+            if (custom.base.contains(words[i]) || custom.added.contains(words[i])) return;
+        }
+        float firstFrequency = frequencyBonus(builtInWeights.weightOf(words[0]));
+        // Bound the extra frequency credit by the first match's cost before its frequency bonus.
+        // A close fit or strong supporting context leaves little room for a different primary.
+        float maxCredit = Math.max(0f, scores[0] + firstFrequency);
+        int winner = 0;
+        float best = scores[0];
+        for (int i = 1; i < stripCount && scores[i] < MAX_PRIMARY_SCORE; i++) {
+            float frequency = frequencyBonus(builtInWeights.weightOf(words[i]));
+            float score = scores[i] - Math.min(maxCredit, RU_EXTRA_FREQUENCY_WEIGHT * (frequency - firstFrequency));
+            if (score < best) {
+                best = score;
+                winner = i;
+            }
+        }
+        if (winner == 0) return;
+        String word = words[winner];
+        float originalScore = scores[winner];
+        System.arraycopy(words, 0, words, 1, winner);
+        System.arraycopy(scores, 0, scores, 1, winner);
+        words[0] = word;
+        scores[0] = originalScore;
     }
 
     private static void scanIndex(BucketIndex bi, Point[] observed, float tracedLength,

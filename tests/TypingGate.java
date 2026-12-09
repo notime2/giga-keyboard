@@ -643,6 +643,49 @@ public final class TypingGate {
             100.0 * (ctxOk - baseOk) / Math.max(1, total));
     }
 
+    private static void runRecordedRussianSwipes(Path replay, Path dictionaries, TypingModel model,
+                                                TrigramModel trigrams) throws IOException {
+        WordTable table = SwipeDecoder.mergedTable(
+            Files.newBufferedReader(dictionaries.resolve("ru.txt"), StandardCharsets.UTF_8),
+            Files.newBufferedReader(dictionaries.resolve("ru-aosp.txt"), StandardCharsets.UTF_8), true);
+        Map<String, SwipeDecoder> layouts = new HashMap<>();
+        int total = 0, first = 0, topThree = 0, rejected = 0;
+        try (BufferedReader input = Files.newBufferedReader(replay, StandardCharsets.UTF_8)) {
+            String line;
+            while ((line = input.readLine()) != null) {
+                String[] row = line.split("\t");
+                if ("G".equals(row[0])) {
+                    Map<Character, SwipeDecoder.Point> centers = new HashMap<>();
+                    for (int i = 2; i < row.length; i += 3) {
+                        centers.put(row[i].charAt(0), new SwipeDecoder.Point(
+                            Float.parseFloat(row[i + 1]), Float.parseFloat(row[i + 2])));
+                    }
+                    layouts.put(row[1], new SwipeDecoder(table, centers));
+                    continue;
+                }
+                List<SwipeDecoder.Point> trace = new ArrayList<>((row.length - 3) / 2);
+                for (int i = 3; i < row.length; i += 2)
+                    trace.add(new SwipeDecoder.Point(Float.parseFloat(row[i]), Float.parseFloat(row[i + 1])));
+                String target = normalizeForEval(row[2], true);
+                String[] strip = layouts.get(row[1]).rankWithContext(trace, WordTable.EMPTY, WordTable.EMPTY,
+                    model, trigrams, -1, -1).stripWords;
+                total++;
+                if (strip.length == 0) rejected++;
+                for (int rank = 0; rank < strip.length; rank++) {
+                    if (target.equals(normalizeForEval(strip[rank], true))) {
+                        if (rank == 0) first++;
+                        topThree++;
+                        break;
+                    }
+                }
+            }
+        }
+        if (total == 0) throw new IOException("Empty NeuroSwipe validation data");
+        System.out.printf(Locale.ROOT,
+            "NeuroSwipe RU: top-1 %d/%d (%.2f%%), top-3 %d/%d (%.2f%%), no match %d%n",
+            first, total, 100.0 * first / total, topThree, total, 100.0 * topThree / total, rejected);
+    }
+
     public static void main(String[] args) throws IOException {
         Path typingDir = Path.of(args[0]);
         Path dictsDir = Path.of(args[1]);
@@ -650,10 +693,14 @@ public final class TypingGate {
 
         TypingModel ruModel = loadModel(typingDir, true);
         TrigramModel ruTri = TrigramModel.fromPath(typingDir.resolve("ru.hxtr"));
+        if (!ruTri.matches(ruModel)) throw new AssertionError("ru.hxtr hash mismatch");
+        if (args.length == 4) {
+            runRecordedRussianSwipes(Path.of(args[3]), dictsDir, ruModel, ruTri);
+            return;
+        }
         TypingModel enModel = loadModel(typingDir, false);
         TrigramModel enTri = TrigramModel.fromPath(typingDir.resolve("en.hxtr"));
 
-        if (!ruTri.matches(ruModel)) throw new AssertionError("ru.hxtr hash mismatch");
         if (!enTri.matches(enModel)) throw new AssertionError("en.hxtr hash mismatch");
 
         System.out.printf(Locale.ROOT, "Loaded RU: %d words, %d bigrams, %d trigrams%n",
