@@ -6,13 +6,16 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.os.SystemClock;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.widget.LinearLayout;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -25,9 +28,33 @@ final class SwipeBoard extends LinearLayout {
         void onHoldChoice(String text);
         void onOpenSettings();
     }
+
+    static final class BoardGeometry {
+        final int boardWidth, boardHeight;
+        final float pitchX, pitchY;
+        final Rect spaceRect;
+        final char[] letters;
+        final Rect[] keyCaps;
+        final int[] keyRows;
+
+        BoardGeometry(int boardWidth, int boardHeight, float pitchX, float pitchY,
+                Rect spaceRect, char[] letters, Rect[] keyCaps, int[] keyRows) {
+            this.boardWidth = boardWidth;
+            this.boardHeight = boardHeight;
+            this.pitchX = pitchX;
+            this.pitchY = pitchY;
+            this.spaceRect = spaceRect;
+            this.letters = letters;
+            this.keyCaps = keyCaps;
+            this.keyRows = keyRows;
+        }
+    }
+
+    private static final long TAP_MAX_AGE_MS = 1500L;
     private final Listener listener;
     private final HeldKeys held;
-    private final HashMap<Character, View> letters = new HashMap<>();
+    private final LinkedHashMap<Character, View> letters = new LinkedHashMap<>();
+    private final HashMap<Character, Integer> letterRows = new HashMap<>();
     private final ArrayList<SwipeDecoder.Point> points = new ArrayList<>();
     private final Paint trail = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -37,7 +64,14 @@ final class SwipeBoard extends LinearLayout {
     private boolean captured, swiping, enabled = true;
     private int pointer;
     private float lastX, lastY;
-    private View holdKey, settingsKey;
+    private float lastDownX, lastDownY;
+    private float lastTapX, lastTapY;
+    private boolean hasLastTap;
+    private long lastTapAt;
+    private float lastSpaceTapX, lastSpaceTapY;
+    private boolean hasLastSpaceTap, spaceTouchActive;
+    private long lastSpaceTapAt;
+    private View holdKey, settingsKey, spaceKey;
     private String[] holdOpts;
     private int holdSel = -1;
     private boolean holding, holdSettings;
@@ -70,26 +104,205 @@ final class SwipeBoard extends LinearLayout {
         invalidate();
     }
     void setSwipeEnabled(boolean enabled) { this.enabled = enabled; if (!enabled) cancelTrace(); }
-    void resetLetters() { cancelTrace(); letters.clear(); settingsKey = null; held.clearKeys(); cancelHold(); }
+    void resetLetters() {
+        cancelTrace();
+        letters.clear();
+        letterRows.clear();
+        settingsKey = null;
+        spaceKey = null;
+        spaceTouchActive = false;
+        hasLastTap = false;
+        hasLastSpaceTap = false;
+        held.clearKeys();
+        cancelHold();
+    }
     void holdDelete(View key) { held.deleteKey(key); }
-    void holdSpace(View key) { held.spaceKey(key); }
+    void holdSpace(View key) { spaceKey = key; held.spaceKey(key); }
     void holdSymbols(View key) { held.quickKey(key); }
     void holdSettings(View key) { settingsKey = key; }
     void quickSymbol(View key,String symbol) { held.symbolKey(key,symbol); }
-    void cancelHeld() { held.cancel(); cancelHold(); }
-    void addLetter(char c, View key) { letters.put(c, key); }
+    void cancelHeld() { spaceTouchActive = false; hasLastSpaceTap = false; held.cancel(); cancelHold(); }
+    void addLetter(char c, View key) { addLetter(c, -1, key); }
+    void addLetter(char c, int row, View key) {
+        letters.put(c, key);
+        if (row >= 0) letterRows.put(c, row);
+        else letterRows.remove(c);
+    }
     void cancelTrace() {
         motion.reset(); swiping = false;
         points.clear(); path.reset(); invalidate();
+    }
+
+    float lastDownX() { return lastDownX; }
+    float lastDownY() { return lastDownY; }
+
+    boolean consumeLastTap(float[] outXY) {
+        if (!hasLastTap) return false;
+        hasLastTap = false;
+        if (SystemClock.uptimeMillis() - lastTapAt > TAP_MAX_AGE_MS) return false;
+        if (outXY != null && outXY.length >= 2) {
+            outXY[0] = lastTapX;
+            outXY[1] = lastTapY;
+        }
+        return true;
+    }
+
+    boolean consumeLastSpaceTap(float[] outXY) {
+        if (!hasLastSpaceTap) return false;
+        hasLastSpaceTap = false;
+        if (SystemClock.uptimeMillis() - lastSpaceTapAt > TAP_MAX_AGE_MS) return false;
+        if (outXY != null && outXY.length >= 2) {
+            outXY[0] = lastSpaceTapX;
+            outXY[1] = lastSpaceTapY;
+        }
+        return true;
+    }
+
+    BoardGeometry boardGeometry() {
+        int bw = getWidth(), bh = getHeight();
+        int[] boardLoc = new int[2], childLoc = new int[2];
+        getLocationOnScreen(boardLoc);
+        Rect spRect = null;
+        if (spaceKey != null && spaceKey.isShown() && spaceKey.getWidth() > 0 && spaceKey.getHeight() > 0) {
+            Rect sr = boundsFrom(spaceKey, boardLoc, childLoc);
+            if (!sr.isEmpty()) spRect = sr;
+        }
+        if (bw <= 0 || bh <= 0 || letters.isEmpty()) {
+            return new BoardGeometry(bw, bh, 0f, 0f, spRect, new char[0], new Rect[0], new int[0]);
+        }
+        int cap = letters.size();
+        char[] rawLetters = new char[cap];
+        Rect[] rawCaps = new Rect[cap];
+        int[] rawRows = new int[cap];
+        int n = 0;
+        boolean missingRow = false;
+        for (Map.Entry<Character, View> entry : letters.entrySet()) {
+            View v = entry.getValue();
+            if (v == null || v.getWidth() <= 0 || v.getHeight() <= 0) continue;
+            Rect r = boundsFrom(v, boardLoc, childLoc);
+            if (r.isEmpty()) continue;
+            rawLetters[n] = entry.getKey();
+            rawCaps[n] = r;
+            Integer explicit = letterRows.get(entry.getKey());
+            if (explicit != null) {
+                rawRows[n] = explicit;
+            } else {
+                rawRows[n] = -1;
+                missingRow = true;
+            }
+            n++;
+        }
+        if (n == 0) {
+            return new BoardGeometry(bw, bh, 0f, 0f, spRect, new char[0], new Rect[0], new int[0]);
+        }
+        final char[] outLetters = n == cap ? rawLetters : Arrays.copyOf(rawLetters, n);
+        final Rect[] outCaps = n == cap ? rawCaps : Arrays.copyOf(rawCaps, n);
+        final int[] outRows = n == cap ? rawRows : Arrays.copyOf(rawRows, n);
+
+        if (missingRow) {
+            Integer[] byY = new Integer[n];
+            for (int i = 0; i < n; i++) byY[i] = i;
+            Arrays.sort(byY, (a, b) -> Float.compare(outCaps[a].exactCenterY(), outCaps[b].exactCenterY()));
+            int row = 0, bandCount = 1;
+            float bandY = outCaps[byY[0]].exactCenterY();
+            if (outRows[byY[0]] < 0) outRows[byY[0]] = 0;
+            for (int k = 1; k < n; k++) {
+                int idx = byY[k];
+                float cy = outCaps[idx].exactCenterY();
+                float tol = Math.max(1f, outCaps[idx].height() * 0.5f);
+                if (Math.abs(cy - bandY) > tol) {
+                    row++;
+                    bandY = cy;
+                    bandCount = 1;
+                } else {
+                    bandY = (bandY * bandCount + cy) / (++bandCount);
+                }
+                if (outRows[idx] < 0) outRows[idx] = row;
+            }
+        }
+
+        int maxRow = 0;
+        for (int i = 0; i < n; i++) if (outRows[i] > maxRow) maxRow = outRows[i];
+
+        float pitchX = rowPitchX(outCaps, outRows, 1);
+        if (pitchX <= 0f) pitchX = rowPitchX(outCaps, outRows, 0);
+        if (pitchX <= 0f) {
+            for (int r = 2; r <= maxRow && pitchX <= 0f; r++) pitchX = rowPitchX(outCaps, outRows, r);
+        }
+        if (pitchX <= 0f) {
+            float[] widths = new float[n];
+            for (int i = 0; i < n; i++) widths[i] = outCaps[i].width();
+            pitchX = median(widths, n);
+        }
+
+        float[] rowSumY = new float[maxRow + 1];
+        int[] rowCnt = new int[maxRow + 1];
+        for (int i = 0; i < n; i++) {
+            int r = outRows[i];
+            if (r >= 0) {
+                rowSumY[r] += outCaps[i].exactCenterY();
+                rowCnt[r]++;
+            }
+        }
+        float[] rowCenters = new float[maxRow + 1];
+        int rc = 0;
+        for (int r = 0; r <= maxRow; r++) {
+            if (rowCnt[r] > 0) rowCenters[rc++] = rowSumY[r] / rowCnt[r];
+        }
+        float pitchY = 0f;
+        if (rc >= 2) {
+            Arrays.sort(rowCenters, 0, rc);
+            float[] dy = new float[rc - 1];
+            int dc = 0;
+            for (int i = 1; i < rc; i++) {
+                float diff = rowCenters[i] - rowCenters[i - 1];
+                if (diff > 0f) dy[dc++] = diff;
+            }
+            pitchY = median(dy, dc);
+        }
+        if (pitchY <= 0f) {
+            float[] heights = new float[n];
+            for (int i = 0; i < n; i++) heights[i] = outCaps[i].height();
+            pitchY = median(heights, n);
+        }
+
+        return new BoardGeometry(bw, bh, pitchX, pitchY, spRect, outLetters, outCaps, outRows);
+    }
+
+    private static float rowPitchX(Rect[] caps, int[] rows, int targetRow) {
+        float[] xs = new float[caps.length];
+        int count = 0;
+        for (int i = 0; i < caps.length; i++) {
+            if (rows[i] == targetRow) xs[count++] = caps[i].exactCenterX();
+        }
+        if (count < 2) return 0f;
+        Arrays.sort(xs, 0, count);
+        float[] dx = new float[count - 1];
+        int dc = 0;
+        for (int i = 1; i < count; i++) {
+            float diff = xs[i] - xs[i - 1];
+            if (diff > 0f) dx[dc++] = diff;
+        }
+        return median(dx, dc);
+    }
+
+    private static float median(float[] values, int len) {
+        if (len <= 0) return 0f;
+        Arrays.sort(values, 0, len);
+        return (len & 1) == 1 ? values[len / 2] : 0.5f * (values[len / 2 - 1] + values[len / 2]);
+    }
+
+    private static Rect boundsFrom(View v, int[] boardLoc, int[] childLoc) {
+        v.getLocationOnScreen(childLoc);
+        int x = childLoc[0] - boardLoc[0], y = childLoc[1] - boardLoc[1];
+        return new Rect(x, y, x + v.getWidth(), y + v.getHeight());
     }
 
     private Rect bounds(View v) {
         // Touch dispatch, nested weighted rows and the IME window must use the same origin.
         int[] window=new int[2], child=new int[2];
         getLocationOnScreen(window);
-        v.getLocationOnScreen(child);
-        int x=child[0]-window[0], y=child[1]-window[1];
-        return new Rect(x,y,x+v.getWidth(),y+v.getHeight());
+        return boundsFrom(v, window, child);
     }
     private float rawOffsetX(MotionEvent e) {
         int[] board=new int[2]; getLocationOnScreen(board);
@@ -98,6 +311,24 @@ final class SwipeBoard extends LinearLayout {
     private float rawOffsetY(MotionEvent e) {
         int[] board=new int[2]; getLocationOnScreen(board);
         return e.getRawY()-e.getY(0)-board[1];
+    }
+    private boolean hitSpace(MotionEvent e) {
+        if (spaceKey == null || !spaceKey.isShown() || !spaceKey.isEnabled() || spaceKey.getWidth() <= 0)
+            return false;
+        int[] loc = new int[2];
+        spaceKey.getLocationOnScreen(loc);
+        float rx = e.getRawX(), ry = e.getRawY();
+        return rx >= loc[0] && ry >= loc[1] && rx < loc[0] + spaceKey.getWidth() && ry < loc[1] + spaceKey.getHeight();
+    }
+    private void recordTap(MotionEvent e, int index) {
+        if ((e.getFlags() & MotionEvent.FLAG_CANCELED) != 0 || index < 0 || index >= e.getPointerCount()) {
+            hasLastTap = false;
+            return;
+        }
+        lastTapX = e.getX(index) + rawOffsetX(e);
+        lastTapY = e.getY(index) + rawOffsetY(e);
+        hasLastTap = true;
+        lastTapAt = SystemClock.uptimeMillis();
     }
     private char keyAt(float x,float y) {
         float nearest=Float.POSITIVE_INFINITY;
@@ -178,6 +409,7 @@ final class SwipeBoard extends LinearLayout {
     private void fireHold() {
         if(holdKey==null) return;
         holding=true; holdSel=0;
+        hasLastTap=false;
         if(downEvent!=null) cancelChild(downEvent);
         cancelTrace();
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
@@ -225,13 +457,44 @@ final class SwipeBoard extends LinearLayout {
     }
     @Override public boolean dispatchTouchEvent(MotionEvent e) {
         int action=e.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            lastDownX = e.getX() + rawOffsetX(e);
+            lastDownY = e.getY() + rawOffsetY(e);
+            spaceTouchActive = false;
+            hasLastSpaceTap = false;
+        }
+        boolean spaceHitOnDown = action == MotionEvent.ACTION_DOWN && hitSpace(e);
+        if (spaceTouchActive) {
+            if (action == MotionEvent.ACTION_UP) {
+                if ((e.getFlags() & MotionEvent.FLAG_CANCELED) == 0) {
+                    int idx = e.getActionIndex();
+                    lastSpaceTapX = e.getX(idx) + rawOffsetX(e);
+                    lastSpaceTapY = e.getY(idx) + rawOffsetY(e);
+                    hasLastSpaceTap = true;
+                    lastSpaceTapAt = SystemClock.uptimeMillis();
+                } else {
+                    hasLastSpaceTap = false;
+                }
+                spaceTouchActive = false;
+            } else if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_DOWN) {
+                spaceTouchActive = false;
+                hasLastSpaceTap = false;
+            }
+        }
         if(held.handle(e)) {
             if(action==MotionEvent.ACTION_DOWN) {
+                spaceTouchActive = spaceHitOnDown;
                 cancelTrace(); captured=false;
                 if(getParent()!=null) getParent().requestDisallowInterceptTouchEvent(true);
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
+                    || action == MotionEvent.ACTION_POINTER_DOWN) {
+                hasLastSpaceTap = false;
+                spaceTouchActive = false;
             }
             return true;
         }
+        hasLastSpaceTap = false;
+        spaceTouchActive = false;
         if(holding) return handleHold(e,action);
         if(holdKey!=null) {
             if(action==MotionEvent.ACTION_UP || action==MotionEvent.ACTION_CANCEL
@@ -254,6 +517,7 @@ final class SwipeBoard extends LinearLayout {
         if (action==MotionEvent.ACTION_CANCEL || action==MotionEvent.ACTION_POINTER_DOWN) {
             SwipeStatus.trace("touch interrupted: "+action+" captured="+captured);
             cancelTrace();
+            if (action == MotionEvent.ACTION_CANCEL) hasLastTap = false;
             if (captured) {
                 if (action==MotionEvent.ACTION_CANCEL) captured=false;
                 return true;
@@ -265,17 +529,27 @@ final class SwipeBoard extends LinearLayout {
                 if (action==MotionEvent.ACTION_UP) captured=false;
                 return true;
             }
-            return super.dispatchTouchEvent(e);
+            boolean isUp = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP;
+            if (isUp) recordTap(e, e.getActionIndex());
+            boolean handled = super.dispatchTouchEvent(e);
+            if (isUp && !handled) hasLastTap = false;
+            return handled;
         }
         int index=e.findPointerIndex(pointer);
         if (index<0) {
             cancelTrace();
-            return captured || super.dispatchTouchEvent(e);
+            if (captured) return true;
+            boolean isUp = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP;
+            if (isUp) recordTap(e, e.getActionIndex());
+            boolean handled = super.dispatchTouchEvent(e);
+            if (isUp && !handled) hasLastTap = false;
+            return handled;
         }
         if (action==MotionEvent.ACTION_MOVE || action==MotionEvent.ACTION_UP) {
             boolean crossed=sample(e,index);
             if (!captured && crossed) {
                 captured=true; swiping=true;
+                hasLastTap=false;
                 cancelHoldTimer();
                 SwipeStatus.set(getContext(), R.string.settings_swipe_captured);
                 cancelChild(e);
@@ -294,12 +568,16 @@ final class SwipeBoard extends LinearLayout {
                 return true;
             }
         }
-        if (action==MotionEvent.ACTION_UP) {
+        boolean isUp = action == MotionEvent.ACTION_UP;
+        if (isUp) {
             SwipeStatus.trace("uncaptured up: samples="+points.size());
             if(points.size()>2) SwipeStatus.set(getContext(), R.string.settings_swipe_uncaptured);
+            recordTap(e, index);
             cancelTrace();
         }
-        return super.dispatchTouchEvent(e);
+        boolean handled = super.dispatchTouchEvent(e);
+        if (isUp && !handled) hasLastTap = false;
+        return handled;
     }
     private Map<Character,SwipeDecoder.Point> centers() {
         HashMap<Character,SwipeDecoder.Point> keys=new HashMap<>();
@@ -313,11 +591,14 @@ final class SwipeBoard extends LinearLayout {
     }
     @Override protected void onLayout(boolean changed,int l,int t,int r,int b) {
         super.onLayout(changed,l,t,r,b);
-        if (enabled && !letters.isEmpty()) listener.onKeyboardLayout(centers());
+        if (!letters.isEmpty()) listener.onKeyboardLayout(centers());
         held.refreshHighlight();
     }
 
     @Override protected void onDetachedFromWindow() {
+        spaceTouchActive = false;
+        hasLastTap = false;
+        hasLastSpaceTap = false;
         held.cancel();
         cancelHold();
         super.onDetachedFromWindow();

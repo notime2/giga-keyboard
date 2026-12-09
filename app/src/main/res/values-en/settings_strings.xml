@@ -13,6 +13,16 @@
     <string name="settings_swipe">Swipe typing and practice</string>
     <string name="settings_swipe_enable">Swipe typing</string>
     <string name="settings_next_word">Next-word suggestions</string>
+    <string name="settings_autocorrect">Autocorrect</string>
+    <string name="settings_autocorrect_hint">Fixes typos offline for Russian and English using tap coordinates and context. Undo with one tap.</string>
+    <string name="settings_auto_yo">Restore «ё»</string>
+    <string name="settings_auto_yo_hint">Only unambiguous Russian words such as «ещё», «ёлка», and «чёрный», leaving pairs like «все/всё» untouched.</string>
+    <string name="settings_retroactive_repair">Refine previous word</string>
+    <string name="settings_retroactive_repair_hint">Refines the previous word using the context of the next word.</string>
+    <string name="settings_adaptive_touch">Adaptive touch</string>
+    <string name="settings_adaptive_touch_hint">Adjusts key centers for tapping and swipe typing to your grip locally without storing typed text.</string>
+    <string name="settings_adaptive_touch_reset">Reset touch adaptation</string>
+    <string name="settings_adaptive_touch_reset_done">Touch adaptation reset.</string>
     <string name="settings_delete_words">Hold ⌫: delete characters, then words</string>
     <string name="settings_delete_words_hint">When off, holding ⌫ deletes one character at a time until you lift your finger.</string>
     <string name="settings_number_row">Number row above letters</string>

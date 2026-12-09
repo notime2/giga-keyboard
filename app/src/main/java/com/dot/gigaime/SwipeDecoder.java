@@ -27,7 +27,23 @@ final class SwipeDecoder {
         Entry(String word, int count) { this.word = word; this.count = count; }
     }
 
+    static final class Result {
+        static final Result EMPTY = new Result(new String[0], new String[0], new float[0]);
+        final String[] stripWords;
+        final String[] runnerUps;
+        final float[] runnerUpDeltas;
+
+        Result(String[] stripWords, String[] runnerUps, float[] runnerUpDeltas) {
+            this.stripWords = stripWords;
+            this.runnerUps = runnerUps;
+            this.runnerUpDeltas = runnerUpDeltas;
+        }
+    }
+
     private static final int STEPS = 20;
+    private static final float CONTEXT_LM_SCALE = 0.035f;
+    private static final double CONTEXT_GAIN_MIN = -1.0;
+    private static final double CONTEXT_GAIN_MAX = 6.0;
 
     private static final class KeyGeometry {
         final int keyCount;
@@ -400,9 +416,14 @@ final class SwipeDecoder {
     }
 
     String[] rank(List<Point> trace, WordTable customBase, WordTable customAdded) {
-        if (trace.size() < 2 || geom.keyCount == 0) return new String[0];
+        return rankWithContext(trace, customBase, customAdded, null, null, -1, -1).stripWords;
+    }
+
+    Result rankWithContext(List<Point> trace, WordTable customBase, WordTable customAdded,
+                           TypingModel model, TrigramModel trigrams, int prev2Idx, int prev1Idx) {
+        if (trace.size() < 2 || geom.keyCount == 0) return Result.EMPTY;
         float tracedLength = length(trace);
-        if (tracedLength < .52f) return new String[0];
+        if (tracedLength < .52f) return Result.EMPTY;
         Point[] observed = resample(trace, tracedLength);
         Point first = observed[0], last = observed[STEPS - 1];
         int kc = geom.keyCount;
@@ -419,7 +440,7 @@ final class SwipeDecoder {
             endSq[k] = b;
             if (!(b > 2.12f)) validEnds[ne++] = k;
         }
-        if (ns == 0 || ne == 0) return new String[0];
+        if (ns == 0 || ne == 0) return Result.EMPTY;
         final int shortlistSize = 32;
         PriorityQueue<Match> shortlist = new PriorityQueue<>(shortlistSize,
             Comparator.comparingDouble((Match a) -> a.approximate).reversed());
@@ -432,32 +453,62 @@ final class SwipeDecoder {
         scanIndex(snap.addedIndex, observed, tracedLength, startSq, endSq, validStarts, ns, validEnds, ne,
             shortlist, shortlistSize, shape);
 
-        String[] words = new String[3];
-        float[] scores = {Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY};
+        final int maxSlots = 7; // top 1..3 for strip + up to 6 runner-ups for retroactive repair
+        String[] words = new String[maxSlots];
+        float[] scores = new float[maxSlots];
+        Arrays.fill(scores, Float.POSITIVE_INFINITY);
         // Locally align timing/curve shortcuts only for shortlisted candidates, not the whole lexicon.
         float[] prev = new float[STEPS + 1], next = new float[STEPS + 1];
+        boolean useContext = model != null && prev1Idx >= 0;
         for (Match m : shortlist) {
+            String word = m.index.words[m.idx];
+            boolean isCustom = m.index != baseIndex;
+            if (model != null && !isCustom && model.isBlocked(word)) continue;
             m.index.resampleWord(m.idx, shape);
             float warped = warp(observed, shape, prev, next);
             float straightMean = m.approximate - m.anchor - m.lengthPenalty + m.frequency;
-            float total = m.anchor + m.lengthPenalty + .36f * straightMean + .64f * warped - m.frequency;
-            String word = m.index.words[m.idx];
-            int duplicate = Arrays.asList(words).indexOf(word);
+            float contextAdj = 0f;
+            if (useContext) {
+                int wIdx = model.indexOf(word);
+                if (wIdx >= 0) {
+                    double uni = model.unigramCost(wIdx);
+                    double lm = model.languageCost(prev2Idx, prev1Idx, wIdx, trigrams);
+                    double gain = Math.max(CONTEXT_GAIN_MIN, Math.min(CONTEXT_GAIN_MAX, uni - lm));
+                    contextAdj = -(float) (CONTEXT_LM_SCALE * gain);
+                }
+            }
+            float total = m.anchor + m.lengthPenalty + .36f * straightMean + .64f * warped - m.frequency + contextAdj;
+            int duplicate = -1;
+            for (int i = 0; i < maxSlots; i++) {
+                if (word.equals(words[i])) { duplicate = i; break; }
+            }
             if (duplicate >= 0) {
                 if (total >= scores[duplicate]) continue;
-                for (int i = duplicate; i < 2; i++) { scores[i] = scores[i + 1]; words[i] = words[i + 1]; }
-                scores[2] = Float.POSITIVE_INFINITY; words[2] = null;
+                for (int i = duplicate; i < maxSlots - 1; i++) { scores[i] = scores[i + 1]; words[i] = words[i + 1]; }
+                scores[maxSlots - 1] = Float.POSITIVE_INFINITY; words[maxSlots - 1] = null;
             }
-            for (int slot = 0; slot < words.length; slot++) {
+            for (int slot = 0; slot < maxSlots; slot++) {
                 if (total >= scores[slot]) continue;
-                for (int k = 2; k > slot; k--) { scores[k] = scores[k - 1]; words[k] = words[k - 1]; }
+                for (int k = maxSlots - 1; k > slot; k--) { scores[k] = scores[k - 1]; words[k] = words[k - 1]; }
                 scores[slot] = total; words[slot] = word; break;
             }
         }
-        if (scores[0] >= .95f) return new String[0];
-        int count = 1;
-        while (count < words.length && words[count] != null && scores[count] <= Math.max(.95f, scores[0] + .48f)) count++;
-        return Arrays.copyOf(words, count);
+        if (scores[0] >= .95f || words[0] == null) return Result.EMPTY;
+        int stripCount = 1;
+        float stripLimit = Math.max(.95f, scores[0] + .48f);
+        while (stripCount < 3 && words[stripCount] != null && scores[stripCount] <= stripLimit) stripCount++;
+        String[] stripWords = Arrays.copyOf(words, stripCount);
+
+        int runnerCap = 0;
+        float runnerLimit = Math.max(1.15f, scores[0] + .60f);
+        for (int i = 1; i < maxSlots && words[i] != null && scores[i] <= runnerLimit; i++) runnerCap++;
+        String[] runnerUps = new String[runnerCap];
+        float[] runnerDeltas = new float[runnerCap];
+        for (int i = 0; i < runnerCap; i++) {
+            runnerUps[i] = words[i + 1];
+            runnerDeltas[i] = Math.max(0f, scores[i + 1] - scores[0]);
+        }
+        return new Result(stripWords, runnerUps, runnerDeltas);
     }
 
     private static void scanIndex(BucketIndex bi, Point[] observed, float tracedLength,

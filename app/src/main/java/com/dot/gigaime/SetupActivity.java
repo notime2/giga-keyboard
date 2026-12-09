@@ -40,6 +40,8 @@ import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
+import android.widget.Toast;
+import java.io.File;
 import java.io.IOException;
 
 public final class SetupActivity extends Activity {
@@ -55,8 +57,10 @@ public final class SetupActivity extends Activity {
     private HeightSeekBar heightSlider;
     private TextView modelPill, modelSub, micPill, micSub, imePill, imeSub;
     private TextView swipeStatus, dictBadge, dictCounts, dictionaryStatus;
+    private Switch autoYoSwitch, retroSwitch, adaptiveSwitch;
+    private TextView autoYoSub, retroSub, adaptiveSub, adaptiveResetStatus;
     private Button modelButton, microphoneButton, imeSettingsButton, imePickButton;
-    private Button importButton, exportButton, clearButton;
+    private Button importButton, exportButton, clearButton, resetAdaptiveButton;
     private Button[] themeButtons;
     private final PersonalDictionary.Listener dictionaryListener = this::updateDictionaryViews;
     private final Runnable refresh = new Runnable() {
@@ -415,6 +419,19 @@ public final class SetupActivity extends Activity {
             getSystemService(InputMethodManager.class).showInputMethodPicker());
     }
 
+    private void updateAutocorrectViews() {
+        if (autoYoSwitch == null) return;
+        boolean ac = SwipePrefs.autocorrect(this);
+        boolean ad = ac && SwipePrefs.adaptiveTouch(this);
+        enabledLook(autoYoSwitch, ac);
+        autoYoSub.setAlpha(ac ? 1f : 0.48f);
+        enabledLook(retroSwitch, ac);
+        retroSub.setAlpha(ac ? 1f : 0.48f);
+        enabledLook(adaptiveSwitch, ac);
+        adaptiveSub.setAlpha(ac ? 1f : 0.48f);
+        enabledLook(resetAdaptiveButton, ad || AdaptiveTouchStore.exists(this) || AdaptiveSwipeStore.exists(this));
+    }
+
     private void buildSwipeCard(LinearLayout content) {
         LinearLayout card = card(content);
         heading(card, getString(R.string.settings_swipe), 0);
@@ -422,6 +439,44 @@ public final class SetupActivity extends Activity {
             (v, checked) -> SwipePrefs.enabled(this, checked));
         toggle(card, getString(R.string.settings_next_word), SwipePrefs.nextWordSuggestions(this),
             (v, checked) -> SwipePrefs.nextWordSuggestions(this, checked));
+        toggle(card, getString(R.string.settings_autocorrect), SwipePrefs.autocorrect(this), (v, checked) -> {
+            SwipePrefs.autocorrect(this, checked);
+            updateAutocorrectViews();
+        });
+        text(card, getString(R.string.settings_autocorrect_hint), 14, false, theme.muted, 4);
+        LinearLayout autocorrectSub = new LinearLayout(this);
+        autocorrectSub.setOrientation(LinearLayout.VERTICAL);
+        autocorrectSub.setPaddingRelative(dp(16), 0, 0, 0);
+        card.addView(autocorrectSub, lp(-1, -2, 2));
+        autoYoSwitch = toggle(autocorrectSub, getString(R.string.settings_auto_yo), SwipePrefs.autoYo(this),
+            (v, checked) -> SwipePrefs.autoYo(this, checked));
+        autoYoSub = text(autocorrectSub, getString(R.string.settings_auto_yo_hint), 14, false, theme.muted, 4);
+        retroSwitch = toggle(autocorrectSub, getString(R.string.settings_retroactive_repair), SwipePrefs.retroactiveRepair(this),
+            (v, checked) -> SwipePrefs.retroactiveRepair(this, checked));
+        retroSub = text(autocorrectSub, getString(R.string.settings_retroactive_repair_hint), 14, false, theme.muted, 4);
+        adaptiveSwitch = toggle(autocorrectSub, getString(R.string.settings_adaptive_touch), SwipePrefs.adaptiveTouch(this),
+            (v, checked) -> {
+                SwipePrefs.adaptiveTouch(this, checked);
+                updateAutocorrectViews();
+            });
+        adaptiveSub = text(autocorrectSub, getString(R.string.settings_adaptive_touch_hint), 14, false, theme.muted, 4);
+        resetAdaptiveButton = tonal(autocorrectSub, getString(R.string.settings_adaptive_touch_reset), v -> {
+            SwipePrefs.bumpAdaptiveTouchReset(this);
+            int gen = SwipePrefs.adaptiveTouchResetGen(this);
+            AdaptiveTouchStore.clear(this, gen);
+            AdaptiveSwipeStore.clear(this, gen);
+            set(adaptiveResetStatus, getString(R.string.settings_adaptive_touch_reset_done));
+            adaptiveResetStatus.setVisibility(View.VISIBLE);
+            Toast.makeText(this, R.string.settings_adaptive_touch_reset_done, Toast.LENGTH_SHORT).show();
+            updateAutocorrectViews();
+            enabledLook(resetAdaptiveButton, SwipePrefs.autocorrect(this) && SwipePrefs.adaptiveTouch(this));
+        });
+        adaptiveResetStatus = text(autocorrectSub, "", 14, false, theme.ink, 8);
+        adaptiveResetStatus.setBackground(rounded(theme.tonalBg, theme.tonalBg, 0, 12));
+        adaptiveResetStatus.setPadding(dp(14), dp(10), dp(14), dp(10));
+        adaptiveResetStatus.setVisibility(View.GONE);
+        adaptiveResetStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        updateAutocorrectViews();
         toggle(card, getString(R.string.settings_delete_words), SwipePrefs.deleteWords(this),
             (v, checked) -> SwipePrefs.deleteWords(this, checked));
         text(card, getString(R.string.settings_delete_words_hint), 14, false, theme.muted, 4);
@@ -833,6 +888,7 @@ public final class SetupActivity extends Activity {
             return;
         }
         styleThemeButtons();
+        updateAutocorrectViews();
         ui.removeCallbacks(refresh);
         refresh.run();
     }

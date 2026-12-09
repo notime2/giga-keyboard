@@ -13,6 +13,16 @@
     <string name="settings_swipe">Свайп и проверка</string>
     <string name="settings_swipe_enable">Набор свайпом</string>
     <string name="settings_next_word">Подсказки следующего слова</string>
+    <string name="settings_autocorrect">Автокоррекция</string>
+    <string name="settings_autocorrect_hint">Исправляет опечатки по координатам касаний и контексту для RU и EN, офлайн. Отмена в одно касание.</string>
+    <string name="settings_auto_yo">Восстанавливать «ё»</string>
+    <string name="settings_auto_yo_hint">Только однозначные слова вроде «ещё», «ёлка», «чёрный», не трогая пары «все/всё».</string>
+    <string name="settings_retroactive_repair">Уточнять предыдущее слово</string>
+    <string name="settings_retroactive_repair_hint">Поправляет предыдущее слово по контексту следующего.</string>
+    <string name="settings_adaptive_touch">Адаптивное касание</string>
+    <string name="settings_adaptive_touch_hint">Подстраивает центры клавиш при наборе и свайпе под ваш хват локально, без сохранения текста.</string>
+    <string name="settings_adaptive_touch_reset">Сбросить адаптацию касаний</string>
+    <string name="settings_adaptive_touch_reset_done">Адаптация касаний сброшена.</string>
     <string name="settings_delete_words">Удерживать ⌫: сначала символы, потом слова</string>
     <string name="settings_delete_words_hint">Выключено: по одному символу до отпускания.</string>
     <string name="settings_number_row">Ряд цифр над буквами</string>
