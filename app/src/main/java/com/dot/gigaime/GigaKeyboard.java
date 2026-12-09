@@ -1,7 +1,6 @@
 package com.dot.gigaime;
 
 import android.Manifest;
-import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -26,7 +25,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.InputType;
-import android.view.ContextThemeWrapper;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
@@ -44,7 +42,6 @@ import android.widget.LinearLayout;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
-import android.widget.PopupMenu;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -461,16 +458,6 @@ public final class GigaKeyboard extends InputMethodService {
                 warmSwipe(centers);
                 syncBoardGeometry();
             }
-            @Override public String[] holdOptions(char c) {
-                if (symbols) return new String[0];
-                String[] opts = LetterSymbols.options(c, russian, numberRow, letterSymbols);
-                if (!shift || opts.length == 0) return opts;
-                String[] shifted = opts.clone();
-                for (int i = 0; i < shifted.length; i++)
-                    if (shifted[i].length() == 1 && Character.isLetter(shifted[i].charAt(0)))
-                        shifted[i] = shifted[i].toUpperCase(Locale.ROOT);
-                return shifted;
-            }
             @Override public void onHoldChoice(String text) { insertText(text, true); }
             @Override public void onOpenSettings() { openSettings(); }
         }, new HeldKeys.Action() {
@@ -545,7 +532,8 @@ public final class GigaKeyboard extends InputMethodService {
             letters.holdDelete(button(r, "⌫", "Удалить", 1.3f, keyH, theme.kbKeySecondary, theme.kbInk, 18, this::backspace));
         }
         LinearLayout bottom = row(); letters.addView(bottom);
-        TextView switchPage=button(bottom, symbols ? "АБВ" : "123", "Буквы или цифры и символы", 1.2f, keyH, theme.kbKeySecondary, theme.kbInk, 15 * keyTextScale,
+        String lettersLabel = russian ? "АБВ" : "ABC";
+        TextView switchPage=button(bottom, symbols ? lettersLabel : "123", "Буквы или цифры и символы", 1.2f, keyH, theme.kbKeySecondary, theme.kbInk, 15 * keyTextScale,
             () -> { edited(); symbols = !symbols; symbolPage = 1; drawKeys(); });
         if(!symbols) letters.holdSymbols(switchPage);
         TextView language = button(bottom, russian ? "RU" : "EN", "Переключить русский и английский", 1, keyH, theme.kbKeySecondary, theme.kbInk, 15 * keyTextScale,
@@ -592,60 +580,59 @@ public final class GigaKeyboard extends InputMethodService {
     private void addChars(LinearLayout r, String chars, float weight) { addChars(r, chars, weight, -1); }
     private void addChars(LinearLayout r, String chars, float weight, int rowIndex) {
         for (int i=0; i<chars.length(); i++) {
-            String lower = String.valueOf(chars.charAt(i));
-            String key = shift && !symbols ? lower.toUpperCase(Locale.ROOT) : lower;
-            if (!symbols) {
-                String[] opts = LetterSymbols.options(lower.charAt(0), russian, numberRow, letterSymbols);
-                String desc = null;
-                if (opts.length > 0) {
-                    StringBuilder d = new StringBuilder(key).append(", удерживать для ");
-                    for (int j = 0; j < opts.length; j++) {
-                        if (j > 0) d.append(", ");
-                        String o = opts[j];
-                        d.append(o.length() == 1 && Character.isLetter(o.charAt(0)) && shift
-                            ? o.toUpperCase(Locale.ROOT) : o);
-                    }
-                    desc = d.toString();
-                }
-                boolean prominentHints = letterSymbols && prominentLetterSymbols;
-                FrameLayout wrap = new FrameLayout(this);
-                TextView letter = new TextView(this);
-                letter.setText(key); letter.setTextColor(theme.kbInk); letter.setTextSize(20 * keyTextScale);
-                letter.setGravity(Gravity.CENTER); letter.setSingleLine();
-                if (prominentHints) letter.setPadding(0, dp(4), 0, 0);
-                letter.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-                wrap.addView(letter, new FrameLayout.LayoutParams(-1, -1));
-                String hint = LetterSymbols.hint(lower.charAt(0), russian, numberRow, letterSymbols);
-                if (hint != null) {
-                    TextView h = new TextView(this);
-                    h.setText(hint);
-                    h.setTextColor(prominentHints ? theme.kbHintProminent : theme.kbHint);
-                    h.setTextSize((prominentHints ? 11f : 9f) * keyTextScale);
-                    if (prominentHints) {
-                        h.setTypeface(PROMINENT_HINT_TYPEFACE);
-                        h.setIncludeFontPadding(false);
-                    }
-                    h.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-                    FrameLayout.LayoutParams hp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.RIGHT);
-                    hp.topMargin = dp(2); hp.rightMargin = dp(3);
-                    wrap.addView(h, hp);
-                }
-                FrameLayout v = key(wrap, r, key, desc, weight, keyH, theme.kbKeyPrimary, theme.kbInk, 20, () -> insert(key));
-                letters.addLetter(lower.charAt(0), rowIndex, v);
+            char c = chars.charAt(i);
+            String label = String.valueOf(c);
+            String[] options;
+            String hint;
+            if (symbols) {
+                options = quickSymbols ? new String[0] : SymbolPages.alternatives(c);
+                hint = options.length == 0 ? null : options[0];
             } else {
-                TextView v = button(r, key, null, weight, keyH, theme.kbKeyPrimary, theme.kbInk, 20 * keyTextScale, () -> insert(key));
-                if(quickSymbols) letters.quickSymbol(v,key);
-                String alternatives = SymbolPages.alternatives(lower.charAt(0));
-                if (!alternatives.isEmpty()) v.setOnLongClickListener(anchor -> {
-                    Context menuContext = new ContextThemeWrapper(this,
-                        theme.dark ? android.R.style.Theme_Material_NoActionBar : android.R.style.Theme_Material_Light_NoActionBar);
-                    PopupMenu menu = new PopupMenu(menuContext, anchor);
-                    for(int j=0;j<alternatives.length();j++) menu.getMenu().add(alternatives.substring(j,j+1));
-                    menu.setOnMenuItemClickListener(item -> { insert(item.getTitle().toString()); return true; });
-                    menu.show(); return true;
-                });
+                options = LetterSymbols.options(c, russian, numberRow, letterSymbols);
+                hint = LetterSymbols.hint(c, russian, numberRow, letterSymbols);
+                if (shift) {
+                    label = label.toUpperCase(Locale.ROOT);
+                    for (int j=0; j<options.length; j++) options[j] = options[j].toUpperCase(Locale.ROOT);
+                }
             }
+            View key = characterKey(r, label, hint, options, weight);
+            if (!symbols) letters.addLetter(c, rowIndex, key);
+            if (quickSymbols) letters.quickSymbol(key, label);
+            if (options.length > 0) letters.holdCharacters(key, options);
         }
+    }
+
+    private View characterKey(LinearLayout row, String label, String hint, String[] options, float weight) {
+        String description = options.length == 0 ? label : label + ", удерживать для " + String.join(", ", options);
+        boolean prominent = !quickSymbols && letterSymbols && prominentLetterSymbols;
+        if (hint == null) {
+            TextView plain = button(row, label, description, weight, keyH, theme.kbKeyPrimary, theme.kbInk,
+                20 * keyTextScale, () -> insert(label));
+            if (prominent) plain.setPadding(0, dp(4), 0, 0);
+            return plain;
+        }
+
+        FrameLayout wrap = new FrameLayout(this);
+        TextView center = new TextView(this);
+        center.setText(label); center.setTextColor(theme.kbInk); center.setTextSize(20 * keyTextScale);
+        center.setGravity(Gravity.CENTER); center.setSingleLine();
+        if (prominent) center.setPadding(0, dp(4), 0, 0);
+        center.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        wrap.addView(center, new FrameLayout.LayoutParams(-1, -1));
+
+        TextView corner = new TextView(this);
+        corner.setText(hint);
+        corner.setTextColor(prominent ? theme.kbHintProminent : theme.kbHint);
+        corner.setTextSize((prominent ? 11f : 9f) * keyTextScale);
+        if (prominent) {
+            corner.setTypeface(PROMINENT_HINT_TYPEFACE);
+            corner.setIncludeFontPadding(false);
+        }
+        corner.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.RIGHT);
+        position.topMargin = dp(2); position.rightMargin = dp(3);
+        wrap.addView(corner, position);
+        return key(wrap, row, label, description, weight, keyH, theme.kbKeyPrimary, theme.kbInk, 20, () -> insert(label));
     }
     private void openSettings() {
         if (destroyed || !isInputViewShown()) return;

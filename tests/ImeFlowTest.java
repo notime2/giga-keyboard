@@ -14,23 +14,28 @@ import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.view.InputDevice;
 import android.view.MotionEvent;
+import android.view.ViewConfiguration;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.util.List;
 
 public final class ImeFlowTest extends Instrumentation {
     private static final String PASTE = "Вставить из буфера", NEXT_WORD = "Следующее слово: ";
     private UiAutomation ui;
     private FixtureActivity app;
-    private boolean holds, choices, comma, suggestions, autocorrect;
+    private boolean holds, symbols, choices, comma, suggestions, autocorrect;
     private boolean nextWordsOff;
     private String acMode;
     private EditText field;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args); holds=args!=null && "holds".equals(args.getString("suite"));
+        symbols=args!=null && "symbols".equals(args.getString("suite"));
         choices=args!=null && "choices".equals(args.getString("suite"));
         comma=args!=null && "comma".equals(args.getString("suite"));
         suggestions=args!=null && "suggestions".equals(args.getString("suite"));
@@ -49,6 +54,12 @@ public final class ImeFlowTest extends Instrumentation {
             ui.setServiceInfo(settings);
             Intent intent=new Intent(getTargetContext(),FixtureActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             app=(FixtureActivity)startActivitySync(intent);
+            if(symbols) {
+                focus(app.privateText);
+                testSymbolPages();
+                out.putString("stream","\nPASS: ABC/АБВ on both symbol pages and return to EN/RU letters, corner hints, tap, hold, slide, cancel and accessibility selection.\n");
+                finish(-1,out); return;
+            }
             if(holds) {
                 focus(app.normal);
                 testHolds();
@@ -125,6 +136,7 @@ public final class ImeFlowTest extends Instrumentation {
         return actual[0];
     }
     private void testHolds() {
+        if ("EN".contentEquals(findNode("RU","EN").getText())) tap("EN");
         String seed="abcdefghijklmnop";
         setText(seed);
         gesture(new Rect[]{find("Удалить")},60);
@@ -186,6 +198,78 @@ public final class ImeFlowTest extends Instrumentation {
         inject(down,MotionEvent.ACTION_UP,letter.exactCenterX(),letter.exactCenterY());
         expect("@");
     }
+    private Rect symbolWithHint(String description, String hint) {
+        AccessibilityNodeInfo key=findNode(description);
+        AccessibilityNodeInfo corner=walk(key,hint);
+        if(corner==null) throw new AssertionError("Missing corner hint "+hint+" on "+description);
+        Rect bounds=new Rect(), label=new Rect();
+        key.getBoundsInScreen(bounds);
+        corner.getBoundsInScreen(label);
+        if(!bounds.contains(label) || label.centerX()<=bounds.centerX() || label.centerY()>=bounds.centerY())
+            throw new AssertionError("Hint outside top right corner: "+label+" in "+bounds);
+        return bounds;
+    }
+
+    private void symbolHold(Rect key,int cells,int endAction,String screenshotName) throws IOException {
+        float x=key.exactCenterX(), y=cells==0 ? key.bottom-2 : key.exactCenterY();
+        long down=SystemClock.uptimeMillis();
+        inject(down,MotionEvent.ACTION_DOWN,x,y);
+        SystemClock.sleep(ViewConfiguration.getLongPressTimeout()+200);
+        x+=cells*key.width();
+        if(cells!=0) y=key.top-key.height()/3f;
+        inject(down,MotionEvent.ACTION_MOVE,x,y);
+        if(screenshotName!=null) {
+            SystemClock.sleep(120);
+            android.graphics.Bitmap screenshot=ui.takeScreenshot();
+            if(screenshot==null) throw new AssertionError("No symbol popup screenshot");
+            try(FileOutputStream file=new FileOutputStream(new File(app.getExternalFilesDir(null),screenshotName))) {
+                if(!screenshot.compress(android.graphics.Bitmap.CompressFormat.PNG,100,file))
+                    throw new IOException("Could not save "+screenshotName);
+            } finally { screenshot.recycle(); }
+        }
+        inject(down,endAction,x,y);
+    }
+
+    private void testSymbolPages() throws IOException {
+        if ("RU".contentEquals(findNode("RU","EN").getText())) tap("RU");
+        gesture(new Rect[]{find("123")},60);
+        find("ABC");
+        Rect dollar=symbolWithHint("$, удерживать для ₽, €, £, ¢, ¥","₽");
+        gesture(new Rect[]{dollar},60); expect("$");
+        symbolHold(dollar,0,MotionEvent.ACTION_UP,null); expect("$₽");
+        symbolHold(dollar,1,MotionEvent.ACTION_UP,"symbols-currency.png"); expect("$₽€");
+        symbolHold(dollar,2,MotionEvent.ACTION_CANCEL,null); expect("$₽€");
+        Rect bracket=symbolWithHint("), удерживать для ], }, >","]");
+        symbolHold(bracket,0,MotionEvent.ACTION_UP,null); expect("$₽€]");
+        symbolHold(bracket,-1,MotionEvent.ACTION_UP,null); expect("$₽€]}");
+        Rect plus=symbolWithHint("+, удерживать для ±","±");
+        symbolHold(plus,0,MotionEvent.ACTION_UP,null); expect("$₽€]}±");
+        gesture(new Rect[]{find("@")},ViewConfiguration.getLongPressTimeout()+200); expect("$₽€]}±@");
+
+        tap("Дополнительные символы");
+        tap("ABC");
+        find("q");
+        tap("EN");
+        tap("123");
+        find("АБВ");
+        tap("Дополнительные символы");
+        find("АБВ");
+        Rect bullet=symbolWithHint("•, удерживать для ·, ✓, ©, ®, ™","·");
+        symbolHold(bullet,4,MotionEvent.ACTION_UP,"symbols-bullet.png"); expect("$₽€]}±@™");
+        AccessibilityNodeInfo pi=findNode("π, удерживать для Π, Ω, µ");
+        for(AccessibilityNodeInfo.AccessibilityAction action:pi.getActionList()) {
+            if("Ω".contentEquals(action.getLabel()==null ? "" : action.getLabel())) {
+                if(!pi.performAction(action.getId())) throw new AssertionError("Symbol action rejected");
+                break;
+            }
+        }
+        expect("$₽€]}±@™Ω");
+        tap("Назад к цифрам");
+        symbolWithHint("$, удерживать для ₽, €, £, ¢, ¥","₽");
+        tap("АБВ");
+        find("й");
+    }
+
     private void testIdleLamp() {
         float d=app.getResources().getDisplayMetrics().density;
         long end=SystemClock.uptimeMillis()+3000;
