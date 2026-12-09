@@ -61,14 +61,14 @@ GigaAM v4 CTC E2E INT8 от Сбера распознаёт русскую и а
 
 ```bash
 ./scripts/build.sh
-# out/gigaam-keyboard-0.8.14-preview-arm64.apk
+# out/gigaam-keyboard-0.8.15-preview-arm64.apk
 GIGA_ABIS=x86_64 ./scripts/build.sh    # Android Emulator x86-64
 ./scripts/build-fixture.sh            # отдельное тестовое приложение с двумя полями
 ```
 
 Без аргументов скрипт собирает тестовый APK с ID `com.dot.gigamin.preview` и отдельным тестовым ключом.
 
-Для финального APK запустите `./scripts/build.sh --release`. Результат: `out/gigaam-keyboard-0.8.14-release-arm64.apk`, ID `com.dot.gigamin.stable`.
+Для финального APK запустите `./scripts/build.sh --release`. Результат: `out/gigaam-keyboard-0.8.15-release-arm64.apk`, ID `com.dot.gigamin.stable`.
 
 Опубликованный APK подписан ключом сопровождающего, которого нет в репозитории. Для собственной сборки используйте тестовый APK. Сопровождающий может указать исходный ключ выпуска в `GIGA_RELEASE_KEYSTORE` и передать пароль через `GIGA_RELEASE_STORE_PASS`, не указывая его в командной строке. Ключ и пароль храните отдельно от репозитория.
 
