@@ -40,8 +40,17 @@ public final class AdaptiveTouchStore {
     private static long clearEpoch;
     private static long writeSeq;
     private static int minAllowedResetGen = Integer.MIN_VALUE;
+    private static volatile AdaptiveTouchModel.Summary latestSummary;
 
     private AdaptiveTouchStore() {}
+
+    public static AdaptiveTouchModel.Summary cachedSummary() {
+        return latestSummary;
+    }
+
+    public static void publishSummary(AdaptiveTouchModel model, long preferredGeometryKey) {
+        latestSummary = model == null ? AdaptiveTouchModel.Summary.EMPTY : model.summary(preferredGeometryKey);
+    }
 
     public static File file(Context context) {
         return new File(context.getApplicationContext().getFilesDir(), FILE_NAME);
@@ -79,7 +88,9 @@ public final class AdaptiveTouchStore {
             } catch (IOException ignored) {
                 return new AdaptiveTouchModel();
             }
-            return AdaptiveTouchModel.decodeOrEmpty(data);
+            AdaptiveTouchModel loaded = AdaptiveTouchModel.decodeOrEmpty(data);
+            if (latestSummary == null) latestSummary = loaded.summary();
+            return loaded;
         }
     }
 
@@ -87,7 +98,11 @@ public final class AdaptiveTouchStore {
     public static void loadAsync(Context context, LoadCallback callback) {
         if (context == null || callback == null) return;
         Context app = context.getApplicationContext();
-        IO.execute(() -> callback.onLoaded(load(app)));
+        IO.execute(() -> {
+            AdaptiveTouchModel loaded = load(app);
+            if (latestSummary == null) latestSummary = loaded.summary();
+            callback.onLoaded(loaded);
+        });
     }
 
     /**
@@ -148,6 +163,7 @@ public final class AdaptiveTouchStore {
                 minAllowedResetGen = newResetGeneration;
             }
         }
+        latestSummary = AdaptiveTouchModel.Summary.EMPTY;
         IO.execute(() -> deleteFiles(app));
     }
 

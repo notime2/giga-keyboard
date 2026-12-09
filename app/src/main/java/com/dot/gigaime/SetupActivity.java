@@ -59,6 +59,8 @@ public final class SetupActivity extends Activity {
     private TextView swipeStatus, dictBadge, dictCounts, dictionaryStatus;
     private Switch autoYoSwitch, retroSwitch, adaptiveSwitch;
     private TextView autoYoSub, retroSub, adaptiveSub, adaptiveResetStatus;
+    private LinearLayout adaptiveStatusBox;
+    private TextView adaptiveTapsPill, adaptiveTapsDetail, adaptiveSwipePill, adaptiveSwipeDetail;
     private Button modelButton, microphoneButton, imeSettingsButton, imePickButton;
     private Button importButton, exportButton, clearButton, resetAdaptiveButton;
     private Button[] themeButtons;
@@ -419,17 +421,125 @@ public final class SetupActivity extends Activity {
             getSystemService(InputMethodManager.class).showInputMethodPicker());
     }
 
+    private TextView[] compactStatusRow(LinearLayout parent, String title, int topDp) {
+        LinearLayout r = row(parent, topDp);
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextSize(14);
+        t.setTextColor(theme.ink);
+        t.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        r.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView p = pill();
+        r.addView(p, new LinearLayout.LayoutParams(-2, -2));
+        TextView sub = text(parent, "", 13, false, theme.muted, 4);
+        return new TextView[]{p, sub};
+    }
+
+    private void warmAdaptiveSummaries() {
+        if (AdaptiveTouchStore.cachedSummary() == null) {
+            AdaptiveTouchStore.loadAsync(this, loaded -> ui.post(this::updateAdaptiveStatusViews));
+        }
+        if (AdaptiveSwipeStore.cachedSummary() == null) {
+            AdaptiveSwipeStore.loadAsync(this, loaded -> ui.post(this::updateAdaptiveStatusViews));
+        }
+    }
+
+    private void updateAdaptiveStatusViews() {
+        if (adaptiveTapsPill == null || adaptiveSwipePill == null) return;
+        boolean ac = SwipePrefs.autocorrect(this);
+        boolean on = ac && SwipePrefs.adaptiveTouch(this);
+        if (adaptiveStatusBox != null) adaptiveStatusBox.setAlpha(ac ? 1f : 0.62f);
+
+        AdaptiveTouchModel.Summary tap = AdaptiveTouchStore.cachedSummary();
+        if (tap == null) tap = AdaptiveTouchModel.Summary.EMPTY;
+        AdaptiveSwipeModel.Summary swipe = AdaptiveSwipeStore.cachedSummary();
+        if (swipe == null) swipe = AdaptiveSwipeModel.Summary.EMPTY;
+
+        if (!on) {
+            stylePill(adaptiveTapsPill, getString(R.string.settings_adaptive_state_off), theme.grayBg, theme.grayFg);
+            set(adaptiveTapsDetail, tap.hasData()
+                ? getString(R.string.settings_adaptive_taps_off_saved, tap.taps)
+                : getString(R.string.settings_adaptive_taps_off_empty));
+
+            stylePill(adaptiveSwipePill, getString(R.string.settings_adaptive_state_off), theme.grayBg, theme.grayFg);
+            set(adaptiveSwipeDetail, swipe.hasData()
+                ? getString(R.string.settings_adaptive_swipe_off_saved, swipe.swipes)
+                : getString(R.string.settings_adaptive_swipe_off_empty));
+        } else {
+            switch (tap.state) {
+                case AdaptiveTouchModel.Summary.STATE_ACTIVE:
+                    stylePill(adaptiveTapsPill, getString(R.string.settings_adaptive_state_active), theme.greenBg, theme.greenFg);
+                    set(adaptiveTapsDetail, tap.regime == 1
+                        ? getString(R.string.settings_adaptive_taps_active_r2, tap.taps, tap.rmsPercent)
+                        : getString(R.string.settings_adaptive_taps_active, tap.taps, tap.rmsPercent));
+                    break;
+                case AdaptiveTouchModel.Summary.STATE_COLLECTING:
+                    stylePill(adaptiveTapsPill, getString(R.string.settings_adaptive_state_learning), theme.amberBg, theme.amberFg);
+                    set(adaptiveTapsDetail, getString(R.string.settings_adaptive_taps_learning,
+                        tap.taps, AdaptiveTouchModel.MIN_ACTIVE_TAPS, tap.sessions, AdaptiveTouchModel.MIN_ACTIVE_SESSIONS));
+                    break;
+                case AdaptiveTouchModel.Summary.STATE_STOCK_CLEAN:
+                    stylePill(adaptiveTapsPill, getString(R.string.settings_adaptive_state_stock), theme.grayBg, theme.grayFg);
+                    set(adaptiveTapsDetail, getString(R.string.settings_adaptive_taps_clean, tap.taps));
+                    break;
+                case AdaptiveTouchModel.Summary.STATE_PAUSED:
+                    stylePill(adaptiveTapsPill, getString(R.string.settings_adaptive_state_stock), theme.amberBg, theme.amberFg);
+                    set(adaptiveTapsDetail, getString(R.string.settings_adaptive_taps_paused, tap.taps));
+                    break;
+                default:
+                    stylePill(adaptiveTapsPill, getString(R.string.settings_adaptive_state_empty), theme.grayBg, theme.grayFg);
+                    set(adaptiveTapsDetail, getString(R.string.settings_adaptive_taps_empty,
+                        AdaptiveTouchModel.MIN_ACTIVE_TAPS, AdaptiveTouchModel.MIN_ACTIVE_SESSIONS));
+                    break;
+            }
+
+            int minSwipes = AdaptiveSwipeModel.MIN_ACTIVE_ANCHORS / 2;
+            int minSingleSwipes = AdaptiveSwipeModel.MIN_SINGLE_SESSION_ANCHORS / 2;
+            switch (swipe.state) {
+                case AdaptiveSwipeModel.Summary.STATE_ACTIVE:
+                    stylePill(adaptiveSwipePill, getString(R.string.settings_adaptive_state_active), theme.greenBg, theme.greenFg);
+                    set(adaptiveSwipeDetail, swipe.regime == 1
+                        ? getString(R.string.settings_adaptive_swipe_active_r2, swipe.swipes, swipe.rmsPercent)
+                        : getString(R.string.settings_adaptive_swipe_active, swipe.swipes, swipe.rmsPercent));
+                    break;
+                case AdaptiveSwipeModel.Summary.STATE_COLLECTING:
+                    stylePill(adaptiveSwipePill, getString(R.string.settings_adaptive_state_learning), theme.amberBg, theme.amberFg);
+                    if (swipe.swipes >= minSwipes && swipe.sessions < AdaptiveSwipeModel.MIN_ACTIVE_SESSIONS) {
+                        set(adaptiveSwipeDetail, getString(R.string.settings_adaptive_swipe_learning_session,
+                            swipe.swipes, minSingleSwipes));
+                    } else {
+                        set(adaptiveSwipeDetail, getString(R.string.settings_adaptive_swipe_learning,
+                            swipe.swipes, minSwipes, swipe.sessions, AdaptiveSwipeModel.MIN_ACTIVE_SESSIONS));
+                    }
+                    break;
+                case AdaptiveSwipeModel.Summary.STATE_STOCK_CLEAN:
+                    stylePill(adaptiveSwipePill, getString(R.string.settings_adaptive_state_stock), theme.grayBg, theme.grayFg);
+                    set(adaptiveSwipeDetail, getString(R.string.settings_adaptive_swipe_clean, swipe.swipes));
+                    break;
+                case AdaptiveSwipeModel.Summary.STATE_PAUSED:
+                    stylePill(adaptiveSwipePill, getString(R.string.settings_adaptive_state_stock), theme.amberBg, theme.amberFg);
+                    set(adaptiveSwipeDetail, getString(R.string.settings_adaptive_swipe_paused, swipe.swipes));
+                    break;
+                default:
+                    stylePill(adaptiveSwipePill, getString(R.string.settings_adaptive_state_empty), theme.grayBg, theme.grayFg);
+                    set(adaptiveSwipeDetail, getString(R.string.settings_adaptive_swipe_empty,
+                        minSwipes, AdaptiveSwipeModel.MIN_ACTIVE_SESSIONS, minSingleSwipes));
+                    break;
+            }
+        }
+        enabledLook(resetAdaptiveButton, on || tap.hasData() || swipe.hasData());
+    }
+
     private void updateAutocorrectViews() {
         if (autoYoSwitch == null) return;
         boolean ac = SwipePrefs.autocorrect(this);
-        boolean ad = ac && SwipePrefs.adaptiveTouch(this);
         enabledLook(autoYoSwitch, ac);
         autoYoSub.setAlpha(ac ? 1f : 0.48f);
         enabledLook(retroSwitch, ac);
         retroSub.setAlpha(ac ? 1f : 0.48f);
         enabledLook(adaptiveSwitch, ac);
         adaptiveSub.setAlpha(ac ? 1f : 0.48f);
-        enabledLook(resetAdaptiveButton, ad || AdaptiveTouchStore.exists(this) || AdaptiveSwipeStore.exists(this));
+        updateAdaptiveStatusViews();
     }
 
     private void buildSwipeCard(LinearLayout content) {
@@ -460,6 +570,14 @@ public final class SetupActivity extends Activity {
                 updateAutocorrectViews();
             });
         adaptiveSub = text(autocorrectSub, getString(R.string.settings_adaptive_touch_hint), 14, false, theme.muted, 4);
+        adaptiveStatusBox = inset(autocorrectSub, 8);
+        TextView[] tapRow = compactStatusRow(adaptiveStatusBox, getString(R.string.settings_adaptive_taps_label), 0);
+        adaptiveTapsPill = tapRow[0];
+        adaptiveTapsDetail = tapRow[1];
+        divider(adaptiveStatusBox, 10);
+        TextView[] swipeRow = compactStatusRow(adaptiveStatusBox, getString(R.string.settings_adaptive_swipe_label), 10);
+        adaptiveSwipePill = swipeRow[0];
+        adaptiveSwipeDetail = swipeRow[1];
         resetAdaptiveButton = tonal(autocorrectSub, getString(R.string.settings_adaptive_touch_reset), v -> {
             SwipePrefs.bumpAdaptiveTouchReset(this);
             int gen = SwipePrefs.adaptiveTouchResetGen(this);
@@ -765,6 +883,7 @@ public final class SetupActivity extends Activity {
         }
 
         set(swipeStatus, SwipePrefs.enabled(this) ? SwipeStatus.get(this) : getString(R.string.settings_swipe_disabled));
+        updateAdaptiveStatusViews();
         updateDictionaryViews();
     }
 
@@ -888,6 +1007,7 @@ public final class SetupActivity extends Activity {
             return;
         }
         styleThemeButtons();
+        warmAdaptiveSummaries();
         updateAutocorrectViews();
         ui.removeCallbacks(refresh);
         refresh.run();
