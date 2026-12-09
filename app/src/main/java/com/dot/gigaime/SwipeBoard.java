@@ -6,25 +6,27 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.LinearLayout;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Intercepts a moving finger only after it has started on a letter. Normal taps and holds stay native. */
+/** Handles swipe typing and press-and-slide choices while leaving ordinary taps to the keys. */
 final class SwipeBoard extends LinearLayout {
     interface Listener {
         void onSwipe(List<SwipeDecoder.Point> trace, Map<Character, SwipeDecoder.Point> keyCenters);
         void onKeyboardLayout(Map<Character, SwipeDecoder.Point> keyCenters);
-        String[] holdOptions(char c);
         void onHoldChoice(String text);
         void onOpenSettings();
     }
@@ -55,6 +57,31 @@ final class SwipeBoard extends LinearLayout {
     private final HeldKeys held;
     private final LinkedHashMap<Character, View> letters = new LinkedHashMap<>();
     private final HashMap<Character, Integer> letterRows = new HashMap<>();
+    private final Map<View, String[]> holdKeys = new HashMap<>();
+    private static final int[] HOLD_ACTIONS = {AccessibilityNodeInfo.ACTION_LONG_CLICK,
+        R.id.hold_option_2, R.id.hold_option_3, R.id.hold_option_4, R.id.hold_option_5};
+    private final AccessibilityDelegate holdAccessibility = new AccessibilityDelegate() {
+        @Override public void onInitializeAccessibilityNodeInfo(View key, AccessibilityNodeInfo info) {
+            super.onInitializeAccessibilityNodeInfo(key, info);
+            String[] options = holdKeys.get(key);
+            if (options == null) return;
+            info.setLongClickable(true);
+            for (int i=0; i<options.length && i<HOLD_ACTIONS.length; i++)
+                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(HOLD_ACTIONS[i], options[i]));
+        }
+        @Override public boolean performAccessibilityAction(View key, int action, Bundle args) {
+            String[] options = holdKeys.get(key);
+            if (options != null) {
+                for (int i=0; i<options.length && i<HOLD_ACTIONS.length; i++) {
+                    if (action == HOLD_ACTIONS[i]) {
+                        listener.onHoldChoice(options[i]);
+                        return true;
+                    }
+                }
+            }
+            return super.performAccessibilityAction(key, action, args);
+        }
+    };
     private final ArrayList<SwipeDecoder.Point> points = new ArrayList<>();
     private final Paint trail = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -77,7 +104,7 @@ final class SwipeBoard extends LinearLayout {
     private boolean holding, holdSettings;
     private MotionEvent downEvent;
     private final RectF popup = new RectF();
-    private float cellW, cellH;
+    private float cellW, cellH, holdKeyBottom;
     private final Runnable holdTimer = this::fireHold;
     private final Paint popupFill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint popupText = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -108,6 +135,7 @@ final class SwipeBoard extends LinearLayout {
         cancelTrace();
         letters.clear();
         letterRows.clear();
+        holdKeys.clear();
         settingsKey = null;
         spaceKey = null;
         spaceTouchActive = false;
@@ -127,6 +155,10 @@ final class SwipeBoard extends LinearLayout {
         letters.put(c, key);
         if (row >= 0) letterRows.put(c, row);
         else letterRows.remove(c);
+    }
+    void holdCharacters(View key, String[] options) {
+        holdKeys.put(key, options);
+        key.setAccessibilityDelegate(holdAccessibility);
     }
     void cancelTrace() {
         motion.reset(); swiping = false;
@@ -381,12 +413,10 @@ final class SwipeBoard extends LinearLayout {
     }
     private void armHold(MotionEvent e) {
         float px=e.getX()+rawOffsetX(e), py=e.getY()+rawOffsetY(e);
-        for(Map.Entry<Character,View> entry:letters.entrySet()) {
-            Rect r=bounds(entry.getValue());
+        for(Map.Entry<View,String[]> entry:holdKeys.entrySet()) {
+            Rect r=bounds(entry.getKey());
             if(r.isEmpty() || !r.contains((int)px,(int)py)) continue;
-            String[] opts=listener.holdOptions(entry.getKey());
-            if(opts==null || opts.length==0) return;
-            holdKey=entry.getValue(); holdOpts=opts; holdSettings=false;
+            holdKey=entry.getKey(); holdOpts=entry.getValue(); holdSettings=false;
             downEvent=MotionEvent.obtain(e);
             postDelayed(holdTimer,ViewConfiguration.get(getContext()).getLongPressTimeout());
             return;
@@ -414,6 +444,7 @@ final class SwipeBoard extends LinearLayout {
         cancelTrace();
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         Rect r=bounds(holdKey);
+        holdKeyBottom=r.bottom;
         cellH=40*density;
         if(holdSettings) {
             cellW=Math.max(r.width(), 40*density);
@@ -423,7 +454,13 @@ final class SwipeBoard extends LinearLayout {
         } else {
             cellW=r.width();
             float w=cellW*holdOpts.length, left=r.left;
-            if(left+w>getWidth()) left=Math.max(0,getWidth()-w);
+            if(left+w>getWidth()) {
+                // Grow left at the screen edge so the hinted choice stays above the held key.
+                left=Math.max(0,r.right-w);
+                holdOpts=holdOpts.clone();
+                Collections.reverse(Arrays.asList(holdOpts));
+                holdSel=holdOpts.length-1;
+            }
             float top=Math.max(r.top-cellH-2*density,-getTop());
             popup.set(left,top,left+w,top+cellH);
         }
@@ -431,17 +468,18 @@ final class SwipeBoard extends LinearLayout {
     }
     private boolean handleHold(MotionEvent e,int action) {
         int idx=e.findPointerIndex(pointer);
-        if(action==MotionEvent.ACTION_MOVE && idx>=0) {
+        if((action==MotionEvent.ACTION_MOVE || action==MotionEvent.ACTION_UP) && idx>=0) {
             float px=e.getX(idx)+rawOffsetX(e), py=e.getY(idx)+rawOffsetY(e);
+            boolean inHeight=py>=popup.top-cellH && py<=Math.max(holdKeyBottom,popup.bottom+cellH);
             if(holdSettings) {
-                holdSel=py>=popup.top-cellH && py<=popup.bottom+cellH
-                    && px>=popup.left-cellW && px<=popup.right+cellW ? 0 : -1;
+                holdSel=inHeight && px>=popup.left-cellW && px<=popup.right+cellW ? 0 : -1;
             } else {
-                holdSel=py>=popup.top-cellH && py<=popup.bottom+cellH
-                    ? Math.min(holdOpts.length-1,Math.max(0,(int)((px-popup.left)/cellW))) : -1;
+                holdSel=inHeight ? Math.min(holdOpts.length-1,Math.max(0,(int)((px-popup.left)/cellW))) : -1;
             }
-            invalidate();
-            return true;
+            if(action==MotionEvent.ACTION_MOVE) {
+                invalidate();
+                return true;
+            }
         }
         if(action==MotionEvent.ACTION_UP) {
             boolean openSettings=holdSettings && holdSel==0;

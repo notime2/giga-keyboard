@@ -172,7 +172,7 @@ public final class TypingSmoke {
         String extra=String.join("",SymbolPages.EXTRA);
         for(char c:new char[]{'₽','€','№','[',']','{','}','\\','—','…'}) {
             boolean found=extra.indexOf(c)>=0;
-            for(char parent:extra.toCharArray()) found|=SymbolPages.alternatives(parent).indexOf(c)>=0;
+            for(char parent:extra.toCharArray()) found|=Arrays.asList(SymbolPages.alternatives(parent)).contains(String.valueOf(c));
             require(found,"missing extra symbol "+c);
         }
         System.out.println("Caps Lock, gesture activation and symbols passed");
