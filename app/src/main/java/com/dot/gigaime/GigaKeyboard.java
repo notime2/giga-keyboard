@@ -676,6 +676,7 @@ public final class GigaKeyboard extends InputMethodService {
             adaptiveLabels.clear();
             adaptiveSwipeModel.reset();
             adaptiveSwipeLabels.clear();
+            publishAdaptiveSummaries();
             rebuildKeyGrids();
         }
         if (autocorrectEnabled && canOffer(getCurrentInputEditorInfo())) {
@@ -725,6 +726,7 @@ public final class GigaKeyboard extends InputMethodService {
         if (adaptiveModel.tapCount(currentTouchPlane) == 0) {
             setAdaptiveModel(loaded);
         }
+        publishAdaptiveSummaries();
         rebuildKeyGrids();
     }
 
@@ -743,6 +745,13 @@ public final class GigaKeyboard extends InputMethodService {
             adaptiveSwipeLabels = new AdaptiveSwipeLabels(adaptiveSwipeModel);
             adaptiveSwipeLabels.setProtectedField(!canOffer(getCurrentInputEditorInfo()));
         }
+        publishAdaptiveSummaries();
+    }
+
+    private void publishAdaptiveSummaries() {
+        long geo = currentTouchPlane != null ? currentTouchPlane.geometryKey : 0L;
+        AdaptiveTouchStore.publishSummary(adaptiveModel, geo);
+        AdaptiveSwipeStore.publishSummary(adaptiveSwipeModel, geo);
     }
 
     private void warmTypingModel(boolean ru) {
@@ -778,6 +787,7 @@ public final class GigaKeyboard extends InputMethodService {
             adaptiveSwipeLabels.onGeometryChange(nextPlane.geometryKey);
         }
         currentTouchPlane = nextPlane;
+        if (adaptiveTouchEnabled) publishAdaptiveSummaries();
         rebuildKeyGrids();
     }
 
@@ -836,6 +846,7 @@ public final class GigaKeyboard extends InputMethodService {
 
     private void flushAdaptiveStore() {
         if (!adaptiveTouchEnabled) return;
+        publishAdaptiveSummaries();
         AdaptiveTouchModel model = activeAdaptiveModel();
         if (model.isDirty()) {
             AdaptiveTouchStore.save(this, model, adaptiveResetGen, () -> SwipePrefs.adaptiveTouchResetGen(this));
@@ -970,6 +981,7 @@ public final class GigaKeyboard extends InputMethodService {
                 adaptiveLabels.onHoldChoice(currentTouchPlane, String.valueOf(ch), nowMs);
             } else if (hasXY) {
                 adaptiveLabels.onLetterTap(currentTouchPlane, lower, tapX, tapY, nowMs);
+                if (adaptiveModel.isDirty()) publishAdaptiveSummaries();
             }
         }
     }

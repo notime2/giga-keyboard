@@ -598,6 +598,9 @@ public final class TypingSmoke {
             model.recordTap(ruPlane, ruPlane.letters[slot], cx, cy);
         }
         require(model.isActive(ruPlane), "active after 200 consistently offset taps across 2 sessions");
+        AdaptiveTouchModel.Summary tapSum = model.summary(ruPlane.geometryKey);
+        require(tapSum.state == AdaptiveTouchModel.Summary.STATE_ACTIVE && tapSum.taps == 200
+            && tapSum.sessions == 2 && tapSum.rmsPercent >= 15, "touch summary active: " + tapSum.state + "/" + tapSum.rmsPercent);
 
         byte[] blob = model.encode();
         require(blob.length == AdaptiveTouchModel.BINARY_SIZE, "fixed 3012-byte adaptive blob");
@@ -632,6 +635,9 @@ public final class TypingSmoke {
             model.recordAnchor(ruPlane, scale, ruPlane.letters[s], sx, sy, 1.0);
         }
         require(!model.isActive(ruPlane), "adaptive swipe not active before 60 anchors / 2 sessions");
+        AdaptiveSwipeModel.Summary swColl = model.summary(ruPlane.geometryKey);
+        require(swColl.state == AdaptiveSwipeModel.Summary.STATE_COLLECTING && swColl.swipes == 20 && swColl.sessions == 1,
+            "swipe collecting summary: " + swColl.state + "/" + swColl.swipes + "/" + swColl.sessions);
 
         model.startSession();
         for (int i = 0; i < 50; i++) {
@@ -642,6 +648,24 @@ public final class TypingSmoke {
         }
         require(model.isActive(ruPlane) && model.activeRegime(ruPlane) == 0,
             "adaptive swipe activates Regime 0 after 2 sessions");
+        AdaptiveSwipeModel.Summary swAct = model.summary(ruPlane.geometryKey);
+        require(swAct.state == AdaptiveSwipeModel.Summary.STATE_ACTIVE && swAct.swipes == 45
+            && swAct.regime == 0 && swAct.rmsPercent >= 20,
+            "swipe active summary: " + swAct.state + "/" + swAct.swipes + "/" + swAct.rmsPercent);
+
+        // Clean straight swipes should report STOCK_CLEAN once promoted
+        AdaptiveSwipeModel cleanModel = new AdaptiveSwipeModel();
+        for (int sess = 0; sess < 2; sess++) {
+            cleanModel.startSession();
+            for (int i = 0; i < 40; i++) {
+                int s = i % ruPlane.count();
+                cleanModel.recordAnchor(ruPlane, scale, ruPlane.letters[s],
+                    ruPlane.caps[s].centerX() * scale, ruPlane.caps[s].centerY() * scale, 1.0);
+            }
+        }
+        AdaptiveSwipeModel.Summary swClean = cleanModel.summary(ruPlane.geometryKey);
+        require(swClean.state == AdaptiveSwipeModel.Summary.STATE_STOCK_CLEAN && swClean.swipes == 40,
+            "clean swipes report STOCK_CLEAN, got " + swClean.state);
 
         // Rectifying a shifted point must land close to the stock key center
         int pSlot = ruPlane.slotOf('п');

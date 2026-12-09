@@ -39,8 +39,17 @@ public final class AdaptiveSwipeStore {
     private static long clearEpoch;
     private static long writeSeq;
     private static int minAllowedResetGen = Integer.MIN_VALUE;
+    private static volatile AdaptiveSwipeModel.Summary latestSummary;
 
     private AdaptiveSwipeStore() {}
+
+    public static AdaptiveSwipeModel.Summary cachedSummary() {
+        return latestSummary;
+    }
+
+    public static void publishSummary(AdaptiveSwipeModel model, long preferredGeometryKey) {
+        latestSummary = model == null ? AdaptiveSwipeModel.Summary.EMPTY : model.summary(preferredGeometryKey);
+    }
 
     public static File file(Context context) {
         return new File(context.getApplicationContext().getFilesDir(), FILE_NAME);
@@ -75,7 +84,9 @@ public final class AdaptiveSwipeStore {
             } catch (IOException ignored) {
                 return new AdaptiveSwipeModel();
             }
-            return AdaptiveSwipeModel.decodeOrEmpty(data);
+            AdaptiveSwipeModel loaded = AdaptiveSwipeModel.decodeOrEmpty(data);
+            if (latestSummary == null) latestSummary = loaded.summary();
+            return loaded;
         }
     }
 
@@ -83,7 +94,11 @@ public final class AdaptiveSwipeStore {
     public static void loadAsync(Context context, LoadCallback callback) {
         if (context == null || callback == null) return;
         Context app = context.getApplicationContext();
-        IO.execute(() -> callback.onLoaded(load(app)));
+        IO.execute(() -> {
+            AdaptiveSwipeModel loaded = load(app);
+            if (latestSummary == null) latestSummary = loaded.summary();
+            callback.onLoaded(loaded);
+        });
     }
 
     /** Snapshots {@code model} immediately and persists it asynchronously on the daemon IO thread. */
@@ -114,6 +129,7 @@ public final class AdaptiveSwipeStore {
                 minAllowedResetGen = newResetGeneration;
             }
         }
+        latestSummary = AdaptiveSwipeModel.Summary.EMPTY;
         IO.execute(() -> deleteFiles(app));
     }
 

@@ -343,6 +343,101 @@ public final class AdaptiveTouchModel {
         return ctx == null ? 0 : ctx.totalTaps;
     }
 
+    /** Privacy-preserving aggregate status snapshot for Settings UI (no words, keys, or timestamps). */
+    public static final class Summary {
+        public static final int STATE_EMPTY = 0;
+        public static final int STATE_COLLECTING = 1;
+        public static final int STATE_ACTIVE = 2;
+        public static final int STATE_STOCK_CLEAN = 3;
+        public static final int STATE_PAUSED = 4;
+
+        public static final Summary EMPTY = new Summary(STATE_EMPTY, 0, 0, -1, 0);
+
+        public final int state;
+        public final int taps;
+        public final int sessions;
+        public final int regime;
+        public final int rmsPercent;
+
+        public Summary(int state, int taps, int sessions, int regime, int rmsPercent) {
+            this.state = state;
+            this.taps = taps;
+            this.sessions = sessions;
+            this.regime = regime;
+            this.rmsPercent = rmsPercent;
+        }
+
+        public boolean hasData() { return state != STATE_EMPTY; }
+    }
+
+    /** Returns an anonymous status summary for {@code preferredGeometryKey} (or best stored context). */
+    public synchronized Summary summary(long preferredGeometryKey) {
+        Summary preferred = preferredGeometryKey != 0L ? summarizeScope(preferredGeometryKey) : Summary.EMPTY;
+        return preferred.hasData() ? preferred : summarizeScope(0L);
+    }
+
+    public synchronized Summary summary() {
+        return summary(0L);
+    }
+
+    private Summary summarizeScope(long filterGeo) {
+        ContextState bestActive = null;
+        ContextState bestPaused = null;
+        ContextState bestClean = null;
+        ContextState bestCollecting = null;
+        for (int i = 0; i < MAX_CONTEXTS; i++) {
+            ContextState ctx = contexts[i];
+            if (ctx.geometryKey == 0L || ctx.totalTaps <= 0) continue;
+            if (filterGeo != 0L && ctx.geometryKey != filterGeo) continue;
+            if (ctx.isEligible() && ctx.active) {
+                if (bestActive == null || ctx.lruOrder > bestActive.lruOrder) bestActive = ctx;
+            } else if (ctx.isEligible()) {
+                if (bestPaused == null || ctx.lruOrder > bestPaused.lruOrder) bestPaused = ctx;
+            } else if (ctx.promoted && !ctx.hasSubstantialOffset) {
+                if (bestClean == null || ctx.lruOrder > bestClean.lruOrder) bestClean = ctx;
+            } else {
+                if (bestCollecting == null || ctx.totalTaps > bestCollecting.totalTaps
+                        || (ctx.totalTaps == bestCollecting.totalTaps && ctx.lruOrder > bestCollecting.lruOrder)) {
+                    bestCollecting = ctx;
+                }
+            }
+        }
+        if (bestActive != null) {
+            return new Summary(Summary.STATE_ACTIVE, bestActive.totalTaps, bestActive.sessions,
+                bestActive.regime, computeRmsPercent(bestActive));
+        }
+        if (bestPaused != null) {
+            return new Summary(Summary.STATE_PAUSED, bestPaused.totalTaps, bestPaused.sessions,
+                bestPaused.regime, computeRmsPercent(bestPaused));
+        }
+        if (bestClean != null) {
+            return new Summary(Summary.STATE_STOCK_CLEAN, bestClean.totalTaps, bestClean.sessions,
+                bestClean.regime, computeRmsPercent(bestClean));
+        }
+        if (bestCollecting != null) {
+            return new Summary(Summary.STATE_COLLECTING, bestCollecting.totalTaps, bestCollecting.sessions,
+                bestCollecting.regime, 0);
+        }
+        return Summary.EMPTY;
+    }
+
+    private static int computeRmsPercent(ContextState ctx) {
+        double sumSq = 0.0;
+        int count = 0;
+        for (int s = 0; s < SLOTS; s++) {
+            double w = 0.0;
+            int base = s * BINS;
+            for (int b = 0; b < BINS; b++) w += ctx.binW[base + b];
+            if (w > 0.0 || ctx.frozenOx[s] != 0 || ctx.frozenOy[s] != 0) {
+                double ox = ctx.frozenOx[s] / QUANT_SCALE;
+                double oy = ctx.frozenOy[s] / QUANT_SCALE;
+                sumSq += ox * ox + oy * oy;
+                count++;
+            }
+        }
+        return count > 0 ? (int) Math.round(Math.sqrt(sumSq / count) * 100.0) : 0;
+    }
+
     /** Returns session count for the active (or primary) context of {@code plane}. */
     public synchronized int sessionCount(TouchPlane plane) {
         if (plane == null) return 0;
