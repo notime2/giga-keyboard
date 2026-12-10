@@ -100,16 +100,22 @@ public final class TypingSmoke {
             Map<Character, SwipeDecoder.Point> keys = geometry(ru);
             Path file = Path.of(args[0], ru ? "ru.txt" : "en.txt");
             Path general = Path.of(args[0], ru ? "ru-aosp.txt" : "en-aosp.txt");
+            Path modern = Path.of(args[0], ru ? "ru-modern.txt" : "en-modern.txt");
             WordTable table = SwipeDecoder.mergedTable(Files.newBufferedReader(file, StandardCharsets.UTF_8),
-                Files.newBufferedReader(general, StandardCharsets.UTF_8), ru);
+                Files.newBufferedReader(general, StandardCharsets.UTF_8),
+                Files.isRegularFile(modern) ? Files.newBufferedReader(modern, StandardCharsets.UTF_8) : null, ru);
             require(table.size() >= (ru ? 290_000 : 130_000),
                 (ru ? "RU" : "EN") + " embedded lexicon unexpectedly small: " + table.size());
             SwipeDecoder decoder = new SwipeDecoder(table, keys);
             List<SwipeDecoder.Entry> mergedList = SwipeDecoder.merged(Files.newBufferedReader(file, StandardCharsets.UTF_8),
-                Files.newBufferedReader(general, StandardCharsets.UTF_8), ru);
+                Files.newBufferedReader(general, StandardCharsets.UTF_8),
+                Files.isRegularFile(modern) ? Files.newBufferedReader(modern, StandardCharsets.UTF_8) : null, ru);
             require(mergedList.size() == table.size(), "merged() and mergedTable() counts match");
-            String[] cases = ru ? new String[]{"привет","почему","спасибо","клавиатура","работает","программирование"}
-                : new String[]{"hello","keyboard","because","good","thanks","algorithm","extraordinary"};
+            String[] cases = ru
+                ? new String[]{"привет","почему","спасибо","клавиатура","работает","программирование",
+                    "нейросеть","телеграм","промпт","кэшбэк","деплой","созвон","голосовуха","удаленка","вайлдберриз"}
+                : new String[]{"hello","keyboard","because","good","thanks","algorithm","extraordinary",
+                    "chatgpt","deepseek","tiktok","github","kotlin","podcast","doomscroll","vibecoding"};
             for (String word : cases) {
                 for (boolean noisy : new boolean[]{false,true}) {
                     List<SwipeDecoder.Point> sample=trace(word,keys,noisy);
@@ -119,6 +125,12 @@ public final class TypingSmoke {
                     require(Objects.equals(got,decoder.decode(sample)),"ranking preserves primary");
                     require(word.equals(got), word+" -> "+got+" (noisy="+noisy+")");
                 }
+            }
+            // Short-word collision guard: classic high-frequency words keep top-1 on clean traces
+            String[] classicShort = ru ? new String[]{"рис", "умер", "спать", "вон"} : new String[]{"sun", "ask"};
+            for (String cw : classicShort) {
+                String got = decoder.decode(trace(cw, keys, false));
+                require(cw.equals(got), "classic short word kept top-1: " + cw + " -> " + got);
             }
             String taboo = ru ? "автохуйней" : "bullshits";
             require(taboo.equals(decoder.decode(trace(taboo, keys, false))),
@@ -483,6 +495,31 @@ public final class TypingSmoke {
             "фдя", centerTaps("фдя", ruGrid, eng, true, false), "", true, personalRu, WordTable.EMPTY, false, null);
         require(dPers.replacement == null, "personal word is not overwritten: " + dPers.replacement);
 
+        // Unambiguous long-OOV 1-edit omission & hydrated manual tail-edit regression ("нейронкй" -> "нейронкой")
+        AutocorrectEngine.BoundaryDecision dOmit = eng.decideOnBoundary(
+            "нейронкй", centerTaps("нейронкй", ruGrid, eng, true, false), "Привет, тестирую ввод ", true, false, null);
+        require("нейронкой".equals(dOmit.replacement), "long OOV omission нейронкй -> нейронкой, got " + dOmit.replacement);
+        // Truncated high-frequency typos must not be shielded by validb ("Приве" -> "Привет", "abou" -> "about")
+        require(!ru.isKnownWord("приве") && !ru.isKnownWord("всегд") && !ru.isKnownWord("сейча"),
+            "RU validb must exclude truncated typos приве/всегд/сейча");
+        require(!en.isKnownWord("abou") && !en.isKnownWord("interne"),
+            "EN validb must exclude truncated typos abou/interne");
+        AutocorrectEngine.BoundaryDecision dPrive = eng.decideOnBoundary(
+            "Приве", centerTaps("Приве", ruGrid, eng, true, false), "", true, false, null);
+        require("Привет".equals(dPrive.replacement), "Приве -> Привет, got " + dPrive.replacement);
+        // Everyday "ввод" must have strictly higher prior than genitive plural "вод" in hextm
+        int idxVvod = ru.indexOf("ввод"), idxVod = ru.indexOf("вод");
+        require(idxVvod >= 0 && idxVod >= 0 && ru.unigramCost(idxVvod) < ru.unigramCost(idxVod),
+            "ввод unigramCost (" + (idxVvod >= 0 ? ru.unigramCost(idxVvod) : -1)
+                + ") must be lower than вод (" + (idxVod >= 0 ? ru.unigramCost(idxVod) : -1) + ")");
+        List<SpatialDecoder.Tap> hydratedTail = new ArrayList<>();
+        for (char pc : "нейронк".toCharArray()) hydratedTail.add(eng.scoreExplicitTap(true, pc));
+        hydratedTail.addAll(centerTaps("ой", ruGrid, eng, true, false));
+        AutocorrectEngine.SuggestionResult sugTail = eng.suggest(
+            "нейронкой", hydratedTail, "Привет, тестирую ввод ", true, WordTable.EMPTY, WordTable.EMPTY, false);
+        require(!sugTail.willReplaceOnSpace && sugTail.suggestions.size() == 1 && "нейронкой".equals(sugTail.suggestions.get(0)),
+            "hydrated tail edit нейронкой stays clean without fragment junk: " + sugTail.suggestions);
+
         // Retroactive pre-flight & Stage-2 EN form->from transposition
         List<SpatialDecoder.Tap> formTaps = centerTaps("form", enGrid, eng, false, false);
         List<RetroactiveRepair.Candidate> formCands = RetroactiveRepair.snapshotTapCandidates("form", formTaps, en);
@@ -493,14 +530,64 @@ public final class TypingSmoke {
         require(RetroactiveRepair.validatePreFlight("it is form the ", fwForm, "the", " ", " "), "retro preflight passes");
         require(!RetroactiveRepair.validatePreFlight("it is farm the ", fwForm, "the", " ", " "), "retro preflight rejects mismatch");
 
-        // SwipeDecoder contextual ranking
+        // SwipeDecoder contextual ranking (including ru-modern.txt)
+        Path ruModern = dictsDir.resolve("ru-modern.txt");
         WordTable ruTable = SwipeDecoder.mergedTable(
             Files.newBufferedReader(dictsDir.resolve("ru.txt"), StandardCharsets.UTF_8),
-            Files.newBufferedReader(dictsDir.resolve("ru-aosp.txt"), StandardCharsets.UTF_8), true);
+            Files.newBufferedReader(dictsDir.resolve("ru-aosp.txt"), StandardCharsets.UTF_8),
+            Files.isRegularFile(ruModern) ? Files.newBufferedReader(ruModern, StandardCharsets.UTF_8) : null, true);
         SwipeDecoder sw = new SwipeDecoder(ruTable, geometry(true));
         SwipeDecoder.Result swRes = sw.rankWithContext(
             trace("привет", geometry(true), false), WordTable.EMPTY, WordTable.EMPTY, ru, ruTri, -1, -1);
         require(swRes.stripWords.length > 0 && "привет".equals(swRes.stripWords[0]), "contextual swipe matches привет");
+        SwipeDecoder.Result swVvod = sw.rankWithContext(
+            trace("ввод", geometry(true), false), WordTable.EMPTY, WordTable.EMPTY, ru, ruTri, -1, -1);
+        require(swVvod.stripWords.length > 0 && "ввод".equals(swVvod.stripWords[0]),
+            "swipe в-о-д ranks ввод above вод, got " + Arrays.toString(swVvod.stripWords));
+
+        // Hybrid valid_only invariant: protected in validb, excluded from hextm and modern swipe
+        for (String voRu : new String[]{"валберис", "вацап", "повербанк", "делулу", "квадробер", "пупупу", "лабубу"}) {
+            require(ru.isKnownWord(voRu), "RU valid_only protected in validb: " + voRu);
+            require(ru.indexOf(voRu) < 0, "RU valid_only excluded from hextm: " + voRu);
+            require(!ruTable.contains(voRu), "RU valid_only excluded from swipe: " + voRu);
+        }
+        Path enModern = dictsDir.resolve("en-modern.txt");
+        WordTable enTable = SwipeDecoder.mergedTable(
+            Files.newBufferedReader(dictsDir.resolve("en.txt"), StandardCharsets.UTF_8),
+            Files.newBufferedReader(dictsDir.resolve("en-aosp.txt"), StandardCharsets.UTF_8),
+            Files.isRegularFile(enModern) ? Files.newBufferedReader(enModern, StandardCharsets.UTF_8) : null, false);
+        for (String voEn : new String[]{"delulu", "slopaganda", "selfcare", "sidehustle", "mogging"}) {
+            require(en.isKnownWord(voEn), "EN valid_only protected in validb: " + voEn);
+            require(en.indexOf(voEn) < 0, "EN valid_only excluded from hextm: " + voEn);
+            require(!enTable.contains(voEn), "EN valid_only excluded from swipe: " + voEn);
+        }
+
+        // Taboo policy: strict profanity blocked, RU false positives fixed, mild EN unblocked
+        for (String badRu : new String[]{"хуй", "пиздец", "блядь"}) {
+            require(ru.isBlocked(badRu), "RU hard profanity blocked: " + badRu);
+        }
+        for (String fpRu : new String[]{"бляха", "бляшка", "всухую", "вглухую", "втихую", "заштрихую", "лопоухую", "сучковатую", "плохую"}) {
+            require(!ru.isBlocked(fpRu), "RU taboo false positive fixed: " + fpRu);
+        }
+        for (String badEn : new String[]{"fuck", "shit", "bitch"}) {
+            require(en.isBlocked(badEn), "EN hard profanity blocked: " + badEn);
+        }
+        for (String mildEn : new String[]{"sex", "sexy", "nude", "nsfw", "sucks", "shitpost", "enshittification"}) {
+            require(!en.isBlocked(mildEn), "EN mild word unblocked: " + mildEn);
+        }
+
+        // Tatoeba Kabyle/meta artifact cleanup
+        for (String tat : new String[]{"ziri", "yanni", "rima", "mennad", "skura", "tatoeba"}) {
+            require(en.indexOf(tat) < 0, "EN Tatoeba artifact removed from hextm: " + tat);
+        }
+        require(ru.indexOf("татоэба") < 0 && ru.indexOf("зири") < 0, "RU Tatoeba artifacts removed from hextm");
+
+        // Modern unambiguous ё and modern .capitals
+        require("удалёнка".equals(eng.formatSwipeWord("удаленка", true, false, false, true, true)), "modern ru.yo удаленка->удалёнка");
+        require("удалёнке".equals(eng.formatSwipeWord("удаленке", true, false, false, true, true)), "modern ru.yo удаленке->удалёнке");
+        require("Вайлдберриз".equals(eng.formatSwipeWord("вайлдберриз", true, false, false, true, false)), "modern ru.capitals вайлдберриз");
+        require("Telegram".equals(eng.formatSwipeWord("telegram", false, false, false, true, false)), "modern en.capitals telegram");
+        require("Kotlin".equals(eng.formatSwipeWord("kotlin", false, false, false, true, false)), "modern en.capitals kotlin");
 
         // Swipe post-processing: unambiguous ё restoration (behind autoYo) + .capitals
         require("еще".equals(eng.formatSwipeWord("еще", true, false, false, true, false)), "swipe autoYo=OFF keeps еще");

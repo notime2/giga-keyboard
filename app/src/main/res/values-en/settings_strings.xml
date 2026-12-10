@@ -65,8 +65,8 @@
 
     <string name="settings_dictionaries">Dictionaries</string>
     <string name="settings_dictionaries_intro">Swipe typing uses two dictionaries: built-in and personal. Both work offline, send nothing, and do not change the keyboard layout.</string>
-    <string name="settings_builtin_title">Built-in · about 434,000 words</string>
-    <string name="settings_builtin_intro">The app includes about 299,000 Russian and 134,000 English word forms, ranked by frequency. When a swipe matches several words, common ones rank higher. Rare forms only match precise swipes.</string>
+    <string name="settings_builtin_title">Built-in · about 456,000 words</string>
+    <string name="settings_builtin_intro">The app includes about 314,000 Russian and 142,000 English word forms, ranked by frequency. When a swipe matches several words, common ones rank higher. Rare forms only match precise swipes.</string>
     <string name="settings_personal_title">Personal · up to %1$,d words per language</string>
     <string name="settings_personal_intro">Words you save with the + button or import from a file get higher priority in swipe typing. Russian and English words are stored separately on your phone and kept after updates. Words are not suggested in passwords or private fields in other apps.</string>
     <string name="settings_backup">Backup and import</string>

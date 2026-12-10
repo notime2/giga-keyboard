@@ -8,9 +8,11 @@ import java.util.*;
 public final class HumanSwipeBench {
     public static void main(String[] args) throws Exception {
         Path dictionary=Path.of(args[0]);
+        Path modern = dictionary.resolve("en-modern.txt");
         List<SwipeDecoder.Entry> lexicon=SwipeDecoder.merged(
             Files.newBufferedReader(dictionary.resolve("en.txt"),StandardCharsets.UTF_8),
-            Files.newBufferedReader(dictionary.resolve("en-aosp.txt"),StandardCharsets.UTF_8),false);
+            Files.newBufferedReader(dictionary.resolve("en-aosp.txt"),StandardCharsets.UTF_8),
+            Files.isRegularFile(modern) ? Files.newBufferedReader(modern,StandardCharsets.UTF_8) : null,false);
         Set<String> spellings=new HashSet<>();
         for(SwipeDecoder.Entry e:lexicon) spellings.add(e.word);
         Map<Character,SwipeDecoder.Point> normalLayout=new HashMap<>();

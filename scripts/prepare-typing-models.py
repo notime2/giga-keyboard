@@ -14,9 +14,11 @@ import gc
 import gzip
 import hashlib
 import io
+import json
 import math
 import re
 import struct
+import subprocess
 import sys
 import tarfile
 import urllib.request
@@ -24,11 +26,15 @@ import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import taboo_filter
+
 DICT_DIR = ROOT / "app/src/main/assets/dictionaries"
 OUT_DIR = ROOT / "app/src/main/assets/typing"
 GATE_DIR = ROOT / "tests/typing-gate"
 
 LEIPZIG = "https://downloads.wortschatz-leipzig.de/corpora/"
+HPLT_DIACHRONIC = "https://data.hplt-project.org/three/diachronic/"
 EYO_BASE = (
     "https://raw.githubusercontent.com/e2yo/eyo-kernel/"
     "95577dfb33127956d1f5bd70d898e2af0df8cd97/dictionary/"
@@ -47,9 +53,9 @@ SOURCES = {
         LEIPZIG + "rus-ru_web-public_2019_1M.tar.gz",
         "e506259846b8738731af4d26287bb7ff7516193884446b4b24c82d0dea8964cd",
     ),
-    "rus_news_2023_1M.tar.gz": (
-        LEIPZIG + "rus_news_2023_1M.tar.gz",
-        "9e09e5298f4a2a2dffed14d00478bbe61f02e53647986150879520c877e8f76d",
+    "rus_news_2024_1M.tar.gz": (
+        LEIPZIG + "rus_news_2024_1M.tar.gz",
+        "7df13a6ba25c47fde0e156c1ef670fce7a86b126ee9ff9d7246ba840ef964242",
     ),
     "rus_wikipedia_2021_1M.tar.gz": (
         LEIPZIG + "rus_wikipedia_2021_1M.tar.gz",
@@ -59,13 +65,29 @@ SOURCES = {
         LEIPZIG + "eng-com_web-public_2018_1M.tar.gz",
         "de8849fe30c7d5bf3502f620093232f4dceca10a6ac19a9ad49f474b62df0a5f",
     ),
-    "eng_news_2023_1M.tar.gz": (
-        LEIPZIG + "eng_news_2023_1M.tar.gz",
-        "c8a5a5e72897aa5e367b0319c1884831c02aaf29bf81342de31ca1b1cc8f3e4c",
+    "eng_news_2025_1M.tar.gz": (
+        LEIPZIG + "eng_news_2025_1M.tar.gz",
+        "7cad9136013d27b6230841558d19c5ab39b18c502dce8ccd3a821fdf74b4081b",
     ),
     "eng_wikipedia_2016_1M.tar.gz": (
         LEIPZIG + "eng_wikipedia_2016_1M.tar.gz",
         "42cc4e689b93a320151fa4378572db9d6c5a5eee6e13c966fdefe77954d6596d",
+    ),
+    "dhplt-ru-2024_2025.jsonl.zst": (
+        HPLT_DIACHRONIC + "rus_Cyrl/2024_2025.jsonl.zst",
+        "31e54788b3a412719b27dbaa6c0d1ecd743c5fcec435eb6ad17aa7f7f023b055",
+    ),
+    "dhplt-en-2024_2025.jsonl.zst": (
+        HPLT_DIACHRONIC + "eng_Latn/2024_2025.jsonl.zst",
+        "1a037218087fc3969026506009b6e62c4a7d48e34a57099d7f71c091782b4adc",
+    ),
+    "modern/hplt3-id-ru.txt.gz": (
+        None,
+        "32e961149827f3787d9db0238ecc41d2dadc5e09d66822142d29fc3040a69d24",
+    ),
+    "modern/hplt3-id-en.txt.gz": (
+        None,
+        "9f4f39a1656f406d252365a8efc757a495a0ab6c2b1b2b2e67ed061bb6b60673",
     ),
     "ldnoobw-en.txt": (
         "https://raw.githubusercontent.com/LDNOOBW/"
@@ -91,20 +113,46 @@ SOURCES = {
 CORPORA = {
     "ru": {
         "tatoeba": "rus_sentences.tsv.bz2",
+        "dhplt": "dhplt-ru-2024_2025.jsonl.zst",
+        "hplt3_id": "modern/hplt3-id-ru.txt.gz",
         "web": "rus-ru_web-public_2019_1M.tar.gz",
-        "news": "rus_news_2023_1M.tar.gz",
+        "news": "rus_news_2024_1M.tar.gz",
         "wiki": "rus_wikipedia_2021_1M.tar.gz",
     },
     "en": {
         "tatoeba": "eng_sentences.tsv.bz2",
+        "dhplt": "dhplt-en-2024_2025.jsonl.zst",
+        "hplt3_id": "modern/hplt3-id-en.txt.gz",
         "web": "eng-com_web-public_2018_1M.tar.gz",
-        "news": "eng_news_2023_1M.tar.gz",
+        "news": "eng_news_2025_1M.tar.gz",
         "wiki": "eng_wikipedia_2016_1M.tar.gz",
     },
 }
 
-WEIGHTS = {"tatoeba": 1.0, "web": 1.0, "news": 0.45, "wiki": 0.45}
+WEIGHTS = {"tatoeba": 1.05, "hplt3_id": 0.60, "dhplt": 0.65, "web": 0.25, "news": 0.35, "wiki": 0.25}
 EDITED_CORPORA = frozenset({"tatoeba", "news", "wiki"})
+DHPLT_SENT_LIMIT = 900_000
+SENT_SPLIT = re.compile(r"(?<=[.!?…])\s+|\n+")
+DOC_SPAM_RE = {
+    "ru": re.compile(
+        r"казино|букмекер|фриспин|блэкджек|вавада|мостбет|1xbet|хбет|пинап|пин-ап|мелбет"
+        r"|даркнет|блэкспрут|кракен|гидр[ауы]|мефедрон|амфетамин|гашиш|метадон|экстази|мдма"
+        r"|сиалис|виагр|азартн(?:ых|ые|ая)|игровые автоматы|слот(?:ы|ов|ах)\s+(?:онлайн|казино)",
+        re.IGNORECASE,
+    ),
+    "en": re.compile(
+        r"\b(?:casino|casinos|sportsbook|sportsbooks|mostbet|1xbet|xbet|betwinner|melbet|bitstarz"
+        r"|megaways|wagering|playtech|netent|pokies|baccarat|jackpots|blackjack|roulette|freespins"
+        r"|erectile|cialis|viagra|clenbuterol|sildenafil|tadalafil|enlargement|cbd\s+gummies|thc\s+gummies)\b",
+        re.IGNORECASE,
+    ),
+}
+
+# Tatoeba Kabyle/meta artifact tokens excluded from unigrams/hextm
+TATOEBA_ARTIFACTS = {
+    "ru": frozenset({"татоэба", "татоэбе", "татоэбы", "татоэбу", "зири", "янни", "меннад", "скура"}),
+    "en": frozenset({"ziri", "yanni", "rima", "mennad", "skura", "fadil", "kabyle", "kabylie", "tatoeba", "baya"}),
+}
 
 # Binary model budgets
 HEXTM_MAX_WORDS = {"ru": 160_000, "en": 120_000}
@@ -129,14 +177,7 @@ HELDOUT_ALLOWED_CHARS = {
     "en": re.compile(r"^[A-Za-z ,.;:!?—–\-'\"()…]+$"),
 }
 
-# Offensive word filter (consistent with scripts/prepare-next-words.py, with -хую adjective guards)
-RU_TABOO = re.compile(
-    r"пизд|ху[йеяюи]|^(?:за|на|от|вы|по|у|до|раз|при|про|об|под|из|съ|отъ|подъ|въ|долбо|ъ)?ъ?[её]б(?:[аеилнутё]|$)"
-    r"|^бля|^муд(?:ак|ил|о[хзв]|еб)|^пид[оа]р|^гандон|^шлюх|^сук(?:а|и|у|ой|ам|ин)|^сучк|^залуп|^дроч|^говн|^манд[аеуы]$"
-)
-RU_TABOO_OK = re.compile(
-    r"страх|псих|(?:^|не|полу|пере|под)(?:плох|сух|тих|глух|ветх|лих)ую$"
-)
+# Offensive word filter delegated to scripts/taboo_filter.py (unified across all builders)
 
 # Common English apostrophe-dropped forms and broken contraction stems that must never block autocorrect
 EN_BROKEN_CONTRACTIONS = frozenset({
@@ -153,7 +194,8 @@ EN_CONTRACTIONS_STRIPPED = frozenset({
     "shouldve", "wouldve", "couldve",
 })
 EN_TYPO_TRAPS = frozenset({
-    "teh", "adn", "becuase", "recieve", "definately", "seperate", "tommorow",
+    "teh", "adn", "becuase", "recieve", "recieved", "recieving", "definately",
+    "seperate", "seperated", "seperating", "seperates", "tommorow", "occured", "occuring",
     "wrld", "keybaord", "thnaks", "problme", "messgae", "langauge", "algoritm",
     "enviroment", "goverment", "freind", "thier", "wrod", "taht", "waht",
     "wiht", "fomr", "heklo", "helo", "ypu", "soom",
@@ -288,8 +330,11 @@ def download_missing(source_dir: Path) -> None:
         dest = source_dir / name
         if dest.exists() and sha256_file(dest) == digest:
             continue
+        if not url:
+            raise SystemExit(f"Missing derived source {dest}; run scripts/refresh-dictionaries.py first")
+        dest.parent.mkdir(parents=True, exist_ok=True)
         print(f"Downloading {name} from {url} ...", file=sys.stderr, flush=True)
-        part = source_dir / (name + ".part")
+        part = dest.parent / (dest.name + ".part")
         req = urllib.request.Request(url, headers={"User-Agent": "GigaKeyboardModelBuilder/1.0"})
         with urllib.request.urlopen(req, timeout=180) as resp, open(part, "wb") as out:
             while True:
@@ -349,21 +394,62 @@ def dedup_key(text: str) -> str:
 
 
 def taboo(word: str, lang: str, blocked_en: set[str]) -> bool:
-    if lang == "ru":
-        w = word.replace("ё", "е")
-        return bool(RU_TABOO.search(w)) and not bool(RU_TABOO_OK.search(w))
-    return word in blocked_en or any(part in blocked_en for part in word.split("'"))
+    return taboo_filter.is_taboo(word, lang, blocked_en)
 
 
 def load_blocked_en(source_dir: Path) -> set[str]:
-    return {
-        w.strip().lower()
-        for w in (source_dir / "ldnoobw-en.txt").read_text(encoding="utf-8").splitlines()
-        if w.strip() and " " not in w.strip()
-    }
+    return taboo_filter.load_blocked_en(source_dir)
 
 
-def iter_sentences(source_dir: Path, name: str):
+def ensure_dhplt_clean(source_dir: Path, lang: str, zst_name: str) -> Path:
+    """Deterministically materialize DHPLT_SENT_LIMIT clean quality sentences from pinned DHPLT 2024_2025."""
+    out = source_dir / "modern-build" / f"dhplt-clean-{lang}.txt.gz"
+    if out.exists() and out.stat().st_size > 1_000_000:
+        return out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    src = source_dir / zst_name
+    print(f"Materializing {DHPLT_SENT_LIMIT:,} clean sentences from {zst_name} ...", file=sys.stderr, flush=True)
+    proc = subprocess.Popen(["zstd", "-dc", str(src)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    seen = set()
+    sents = []
+    spam_re = DOC_SPAM_RE[lang]
+    for raw_line in proc.stdout:
+        try:
+            obj = json.loads(raw_line)
+        except Exception:
+            continue
+        scores = obj.get("doc_scores") or []
+        if scores and scores[0] < 7.5:
+            continue
+        text = obj.get("text") or ""
+        if not text or spam_re.search(text):
+            continue
+        for s in SENT_SPLIT.split(text):
+            s = " ".join(s.split()).strip()
+            if not (20 <= len(s) <= 260):
+                continue
+            if "http://" in s or "https://" in s or "www." in s:
+                continue
+            k = dedup_key(s)
+            if not k or k in seen:
+                continue
+            seen.add(k)
+            sents.append(s)
+            if len(sents) >= DHPLT_SENT_LIMIT:
+                break
+        if len(sents) >= DHPLT_SENT_LIMIT:
+            break
+    proc.terminate()
+    proc.wait()
+    part = out.with_suffix(".gz.part")
+    with gzip.GzipFile(filename="", mode="wb", fileobj=open(part, "wb"), mtime=0) as gz:
+        gz.write(("\n".join(sents) + "\n").encode("utf-8"))
+    part.replace(out)
+    print(f"  Cached {out.name}: {len(sents):,} sentences ({out.stat().st_size:,} B)", file=sys.stderr, flush=True)
+    return out
+
+
+def iter_sentences(source_dir: Path, name: str, lang: str | None = None):
     path = source_dir / name
     if name.endswith(".bz2"):
         with bz2.open(path, "rt", encoding="utf-8", errors="replace") as f:
@@ -371,6 +457,15 @@ def iter_sentences(source_dir: Path, name: str):
                 parts = line.rstrip("\r\n").split("\t", 2)
                 if len(parts) == 3:
                     yield parts[2]
+    elif name.endswith(".jsonl.zst"):
+        clean = ensure_dhplt_clean(source_dir, lang or ("ru" if "-ru-" in name else "en"), name)
+        with gzip.open(clean, "rt", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                yield line.rstrip("\r\n")
+    elif name.endswith(".txt.gz"):
+        with gzip.open(path, "rt", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                yield line.rstrip("\r\n")
     else:
         with tarfile.open(path, "r:gz") as tar:
             member = None
@@ -391,7 +486,7 @@ def iter_sentences(source_dir: Path, name: str):
 
 def iter_corpus(source_dir: Path, lang: str, corpus_name: str, excluded_keys: set[str]):
     seen = set()
-    for text in iter_sentences(source_dir, CORPORA[lang][corpus_name]):
+    for text in iter_sentences(source_dir, CORPORA[lang][corpus_name], lang):
         key = dedup_key(text)
         if not key or key in seen or key in excluded_keys:
             continue
@@ -451,6 +546,63 @@ def carve_heldout(source_dir: Path, lang: str, blocked_en: set[str]) -> tuple[by
     heldout_keys = {item[3] for item in selected}
 
     # Deterministic gzip (mtime=0, empty filename)
+    raw_tsv = "".join(f"{sent_id}\t{text}\n" for _, sent_id, text, _ in selected).encode("utf-8")
+    buf = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=buf, mtime=0) as gz:
+        gz.write(raw_tsv)
+    return buf.getvalue(), heldout_keys, len(selected)
+
+
+def carve_modern_heldout(
+    source_dir: Path, lang: str, blocked_en: set[str], already_excluded: set[str]
+) -> tuple[bytes, set[str], int]:
+    """Deterministically carve 2,000 clean modern 2023-2025 sentences from DHPLT + HPLT3 ID."""
+    word_re = WORD[lang].fullmatch
+    allowed_re = HELDOUT_ALLOWED_CHARS[lang].fullmatch
+    seen_keys = set(already_excluded)
+    candidates = []
+    idx_counter = 0
+
+    for cname in ("hplt3_id", "dhplt"):
+        for raw_text in iter_sentences(source_dir, CORPORA[lang][cname], lang):
+            idx_counter += 1
+            text = raw_text.strip()
+            if not text or "\t" in text or "\n" in text:
+                continue
+            if any(ch.isdigit() for ch in text):
+                continue
+            if "http" in text.lower() or "www." in text.lower() or "@" in text or "/" in text or "_" in text:
+                continue
+            if not allowed_re(text):
+                continue
+            words = []
+            ok = True
+            for _, tok in tokens(text):
+                if tok[0].isalpha():
+                    low = norm(tok)
+                    if not word_re(low) or taboo(low, lang, blocked_en):
+                        ok = False
+                        break
+                    words.append(low)
+            if not ok or not (5 <= len(words) <= 18):
+                continue
+            key = dedup_key(text)
+            if not key or key in seen_keys:
+                continue
+            seen_keys.add(key)
+            digest = hashlib.blake2b(
+                f"gigakb-modern-heldout-v1:{lang}:{key}".encode("utf-8"),
+                digest_size=8,
+            ).digest()
+            candidates.append((digest, f"{cname}-{idx_counter}", text, key))
+
+    if len(candidates) < HELDOUT_COUNT:
+        raise SystemExit(f"Not enough clean modern sentences for {lang}: {len(candidates)} < {HELDOUT_COUNT}")
+
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    selected = candidates[:HELDOUT_COUNT]
+    heldout_keys = {item[3] for item in selected}
+
     raw_tsv = "".join(f"{sent_id}\t{text}\n" for _, sent_id, text, _ in selected).encode("utf-8")
     buf = io.BytesIO()
     with gzip.GzipFile(filename="", mode="wb", fileobj=buf, mtime=0) as gz:
@@ -518,6 +670,31 @@ def build_ru_yo(source_dir: Path) -> tuple[dict[str, str], set[str]]:
         if plain in not_safe_plain:
             continue
         yo_map[plain] = next(iter(forms))
+
+    # Merge modern unambiguous ё restorations (verified against not_safe_plain homographs)
+    modern_yo_path = source_dir / "modern-build" / "modern-yo-ru.tsv"
+    if modern_yo_path.exists():
+        added_modern_yo = 0
+        for line in modern_yo_path.read_text(encoding="utf-8").splitlines():
+            if "\t" not in line:
+                continue
+            plain, yo_form = line.split("\t", 1)
+            plain, yo_form = plain.strip().lower(), yo_form.strip().lower()
+            if (
+                plain
+                and yo_form
+                and "ё" not in plain
+                and "ё" in yo_form
+                and yo_form.replace("ё", "е") == plain
+                and plain not in not_safe_plain
+                and word_re(yo_form)
+            ):
+                if plain not in yo_map:
+                    yo_map[plain] = yo_form
+                    eyo_all_forms.add(plain)
+                    eyo_all_forms.add(yo_form)
+                    added_modern_yo += 1
+        print(f"ru.yo: merged {added_modern_yo} unambiguous modern entries", file=sys.stderr, flush=True)
 
     # Strict verification of unambiguous ё vs homographs
     for bad in MUST_EXCLUDE_YO:
@@ -622,33 +799,39 @@ def word_allowed_in_vocab(
     lang: str,
     raw_count: int,
     edited_count: int,
+    non_tatoeba_count: int,
     clean_dict: set[str],
+    valid_only: set[str],
     en_aosp: dict[str, int],
 ) -> bool:
     if not (1 <= len(w) <= 36):
         return False
     if len(w) == 1:
         return w in SINGLE[lang]
+    if w in TATOEBA_ARTIFACTS[lang] or w in valid_only:
+        return False
     if lang == "en":
         if w in EN_BROKEN_CONTRACTIONS or w in EN_CONTRACTIONS_STRIPPED or w in EN_TYPO_TRAPS:
             return False
         if "'" in w:
             if is_valid_en_contraction(w, en_aosp):
                 return edited_count >= 2 or raw_count >= 5
-            return edited_count >= 20
-        return w in clean_dict or edited_count >= 10
+            return edited_count >= 20 and non_tatoeba_count >= 5
+        if w in clean_dict:
+            return True
+        return edited_count >= 10 and non_tatoeba_count >= 5
     else:
         if w in RU_HYPHEN_DROPPED or w in RU_TYPO_TRAPS:
             return False
         if w in clean_dict:
             return True
         if "-" in w:
-            if edited_count >= 5:
+            if edited_count >= 5 and non_tatoeba_count >= 3:
                 return True
-            if raw_count >= 15 and is_valid_ru_hyphen(w, clean_dict):
+            if raw_count >= 15 and non_tatoeba_count >= 5 and is_valid_ru_hyphen(w, clean_dict):
                 return True
             return False
-        return edited_count >= 15
+        return edited_count >= 15 and non_tatoeba_count >= 5
 
 
 def pass1_unigrams_and_capitals(
@@ -660,16 +843,21 @@ def pass1_unigrams_and_capitals(
     word_re = WORD[lang].fullmatch
     uni_raw = collections.Counter()
     uni_edited = collections.Counter()
-    uni_weighted = collections.defaultdict(float)
+    uni_non_tatoeba = collections.Counter()
+    uni_tatoeba = collections.Counter()
+    uni_weighted_non_tatoeba = collections.defaultdict(float)
+    uni_weighted_tatoeba = collections.defaultdict(float)
     cap_title = collections.Counter()
     cap_lower = collections.Counter()
     cap_allcaps = collections.Counter()
+    cap_mixed = collections.Counter()
     corpus_scales: dict[str, float] = {}
 
     for cname in CORPORA[lang]:
         local = collections.Counter()
         n_words = 0
         is_edited = cname in EDITED_CORPORA
+        is_tatoeba = cname == "tatoeba"
         for text in iter_corpus(source_dir, lang, cname, excluded_keys):
             prev_word = False
             prev_end = 0
@@ -688,9 +876,14 @@ def pass1_unigrams_and_capitals(
                         if len(tok) > 1 and tok.isupper():
                             cap_allcaps[low] += 1
                         elif tok[0].isupper():
-                            cap_title[low] += 1
+                            if any(ch.isupper() for ch in tok[1:]):
+                                cap_mixed[low] += 1
+                            else:
+                                cap_title[low] += 1
                         elif tok.islower():
                             cap_lower[low] += 1
+                        else:
+                            cap_mixed[low] += 1
                     prev_word = True
                     after_cap_break = False
                 else:
@@ -710,10 +903,27 @@ def pass1_unigrams_and_capitals(
             uni_raw[w] += k
             if is_edited:
                 uni_edited[w] += k
-            uni_weighted[w] += k * scale
+            if is_tatoeba:
+                uni_tatoeba[w] += k
+                uni_weighted_tatoeba[w] += k * scale
+            else:
+                uni_non_tatoeba[w] += k
+                uni_weighted_non_tatoeba[w] += k * scale
         print(f"pass1 {lang} {cname}: {n_words} words, {len(local)} unique, scale={scale:.4f}", file=sys.stderr, flush=True)
 
-    return uni_raw, uni_edited, uni_weighted, cap_title, cap_lower, cap_allcaps, corpus_scales
+    # Combine weights with Tatoeba skew guard: cap Tatoeba contribution when a word is disproportionately
+    # over-represented in Tatoeba (eliminates Kabyle-translation character names like ziri/yanni/rima).
+    uni_weighted = collections.defaultdict(float)
+    all_words = set(uni_weighted_non_tatoeba.keys()) | set(uni_weighted_tatoeba.keys())
+    for w in all_words:
+        w_non = uni_weighted_non_tatoeba.get(w, 0.0)
+        w_tat = uni_weighted_tatoeba.get(w, 0.0)
+        if w_tat > 0.0 and uni_non_tatoeba[w] < 50:
+            cap_tat = max(3.0, w_non * 4.0) if w_non > 0.0 else min(w_tat, 2.0)
+            w_tat = min(w_tat, cap_tat)
+        uni_weighted[w] = w_non + w_tat
+
+    return uni_raw, uni_edited, uni_non_tatoeba, uni_weighted, cap_title, cap_lower, cap_allcaps, cap_mixed, corpus_scales
 
 
 def build_alphabet(lang: str) -> tuple[list[tuple[int, int, int]], dict[str, int], dict[int, str]]:
@@ -753,8 +963,11 @@ def select_hextm_vocab(
     lang: str,
     uni_raw: collections.Counter,
     uni_edited: collections.Counter,
+    uni_non_tatoeba: collections.Counter,
     uni_weighted: dict[str, float],
     clean_dict: set[str],
+    valid_only: set[str],
+    curated_core: dict[str, tuple[str, int]],
     aosp_dict: dict[str, int],
     freq_dict: dict[str, int],
     never_suggest: set[str],
@@ -765,12 +978,31 @@ def select_hextm_vocab(
     scored: dict[str, float] = {}
 
     for w, wt in uni_weighted.items():
-        if w in never_suggest:
+        if w in never_suggest or w in valid_only:
             continue
         if not all(c in char_to_code for c in w):
             continue
-        if word_allowed_in_vocab(w, lang, uni_raw[w], uni_edited[w], clean_dict, aosp_dict):
+        if word_allowed_in_vocab(w, lang, uni_raw[w], uni_edited[w], uni_non_tatoeba[w], clean_dict, valid_only, aosp_dict):
             scored[w] = wt
+
+    # Guarantee curated core / brand / colloquial modern lemmas (2024-2026) get a clean slot in hextm
+    # even if they emerged too recently to have high counts in 2024 web crawls.
+    for w, (tier, is_lemma) in curated_core.items():
+        if w in never_suggest or w in valid_only:
+            continue
+        if not (1 <= len(w) <= 36) or not all(c in char_to_code for c in w):
+            continue
+        if tier in ("core", "brand"):
+            floor = 40.0 if is_lemma else 12.0
+        else:  # colloquial
+            floor = 18.0 if is_lemma else 11.0
+        if scored.get(w, 0.0) < floor:
+            scored[w] = floor
+
+    # Ensure everyday "ввод" ranks above encyclopedic genitive plural "вод" as unigram prior
+    # (water contexts like "сточных вод" / "минеральных вод" remain driven by bigrams).
+    if lang == "ru" and "ввод" in scored and "вод" in scored and scored["ввод"] <= scored["вод"]:
+        scored["ввод"] = scored["вод"] * 1.50
 
     # Ensure both plain and yo forms of attested unambiguous RU ё words are present
     if lang == "ru":
@@ -789,7 +1021,7 @@ def select_hextm_vocab(
         for src in (freq_dict, aosp_dict):
             max_f = max(src.values()) if src else 1
             for w, f in src.items():
-                if w in scored or w in never_suggest:
+                if w in scored or w in never_suggest or w in valid_only:
                     continue
                 if w in RU_HYPHEN_DROPPED or w in RU_TYPO_TRAPS:
                     continue
@@ -801,7 +1033,7 @@ def select_hextm_vocab(
     else:
         max_f = max(aosp_dict.values()) if aosp_dict else 1
         for w, f in aosp_dict.items():
-            if w in scored or w in never_suggest:
+            if w in scored or w in never_suggest or w in valid_only:
                 continue
             if w in EN_BROKEN_CONTRACTIONS or w in EN_CONTRACTIONS_STRIPPED or w in EN_TYPO_TRAPS:
                 continue
@@ -1136,16 +1368,29 @@ def pack_validb(words: set[str]) -> tuple[bytes, list[bytes]]:
 def build_validb_for_lang(
     lang: str,
     vocab: list[str],
+    uni_costs: list[int],
     uni_raw: collections.Counter,
     uni_edited: collections.Counter,
     aosp_dict: dict[str, int],
     freq_dict: dict[str, int],
+    modern_swipe: dict[str, int],
+    modern_clean: set[str],
+    valid_only: set[str],
+    curated_core: dict[str, tuple[str, int]],
     ru_words_lower: set[str],
     ru_words_all: set[str],
     ru_yo: dict[str, str],
 ) -> tuple[bytes, list[bytes]]:
     """Build clean, size-budgeted HXVB v1 wordset for RU or EN."""
     word_re = WORD[lang].fullmatch
+    vocab_set = set(vocab)
+    # High-frequency 1-char truncation shield: never let unattested/non-hextm truncated typos
+    # of top-2,500 words (e.g. "приве" -> "привет", "всегд" -> "всегда", "abou" -> "about")
+    # sit in validb and block autocorrect. Real short words in hextm (e.g. "хорош", "потом", "работ")
+    # are in vocab_set and stay untouched.
+    top_idx = sorted(range(len(vocab)), key=lambda i: uni_costs[i])[:2500]
+    protected = vocab_set | valid_only | set(curated_core.keys())
+    trunc_shadows = {vocab[i][:-1] for i in top_idx if len(vocab[i]) >= 5} - protected
     tier1: set[str] = set()
 
     def add_ru(w: str, dst: set[str]) -> None:
@@ -1153,48 +1398,60 @@ def build_validb_for_lang(
             return
         if len(w) == 1 and w not in SINGLE["ru"]:
             return
-        if w in RU_HYPHEN_DROPPED or w in RU_TYPO_TRAPS:
+        if w in RU_HYPHEN_DROPPED or w in RU_TYPO_TRAPS or w in trunc_shadows:
             return
         dst.add(w)
         if "ё" in w:
-            dst.add(w.replace("ё", "е"))
+            plain = w.replace("ё", "е")
+            if plain not in trunc_shadows:
+                dst.add(plain)
 
     def add_en(w: str, dst: set[str]) -> None:
         if not (1 <= len(w) <= 40) or not word_re(w):
             return
         if len(w) == 1 and w not in SINGLE["en"]:
             return
-        if w in EN_BROKEN_CONTRACTIONS or w in EN_CONTRACTIONS_STRIPPED or w in EN_TYPO_TRAPS:
+        if w in EN_BROKEN_CONTRACTIONS or w in EN_CONTRACTIONS_STRIPPED or w in EN_TYPO_TRAPS or w in trunc_shadows:
             return
         dst.add(w)
 
     if lang == "ru":
         for w in vocab:
             add_ru(w, tier1)
+        for w in modern_swipe:
+            add_ru(w, tier1)
+        for w in valid_only:
+            add_ru(w, tier1)
         for w in aosp_dict:
             add_ru(w, tier1)
         for w in freq_dict:
-            add_ru(w, tier1)
+            if w in modern_clean or uni_edited[w] >= 5:
+                add_ru(w, tier1)
         for plain, yo_form in ru_yo.items():
             add_ru(yo_form, tier1)
             add_ru(plain, tier1)
         for w, rc in uni_raw.items():
-            if w in ru_words_all or uni_edited[w] >= 5:
+            if (w in modern_clean and (rc >= 3 or uni_edited[w] >= 2)) or (w in ru_words_all and uni_edited[w] >= 3) or uni_edited[w] >= 5:
                 add_ru(w, tier1)
-        # Ensure critical morphological test forms are included if present in russian-words
+        # Ensure critical morphological forms are included from Wiktionary-verified russian-words + attested modern Wiktionary
         p6 = {w[:6] for w in tier1 if len(w) >= 6}
         p5 = {w[:5] for w in tier1 if 5 <= len(w) <= 6}
 
         tier2_candidates = []
-        for w in ru_words_lower:
-            if w in tier1:
+        attested_modern = {w for w in modern_clean if uni_raw[w] >= 1}
+        verified_ru_lower = ru_words_lower & modern_clean
+        extra_pool = verified_ru_lower | attested_modern
+        for w in extra_pool:
+            if w in tier1 or w in trunc_shadows:
                 continue
-            if len(w) >= 6 and w[:6] in p6:
-                prio = 0
-            elif 5 <= len(w) <= 6 and w[:5] in p5:
+            if w in attested_modern and w not in verified_ru_lower:
+                prio = 0  # Corpus-attested modern Wiktionary forms
+            elif len(w) >= 6 and w[:6] in p6:
                 prio = 1
-            else:
+            elif 5 <= len(w) <= 6 and w[:5] in p5:
                 prio = 2
+            else:
+                prio = 3
             tier2_candidates.append((prio, 1 if "-" in w else 0, len(w), w))
         tier2_candidates.sort()
 
@@ -1228,8 +1485,15 @@ def build_validb_for_lang(
     # English
     for w in vocab:
         add_en(w, tier1)
+    for w in modern_swipe:
+        add_en(w, tier1)
+    for w in valid_only:
+        add_en(w, tier1)
     for w in aosp_dict:
         add_en(w, tier1)
+    for w in modern_clean:
+        if uni_raw[w] >= 2:
+            add_en(w, tier1)
     for w in freq_dict:
         if uni_edited[w] >= 5:
             add_en(w, tier1)
@@ -1250,7 +1514,9 @@ def build_capitals(
     cap_title: collections.Counter,
     cap_lower: collections.Counter,
     cap_allcaps: collections.Counter,
+    cap_mixed: collections.Counter,
     never_suggest: set[str],
+    modern_caps: dict[str, int],
 ) -> tuple[bytes, int]:
     fn_words = FUNCTION_WORDS[lang]
     entries: dict[str, int] = {}
@@ -1260,14 +1526,20 @@ def build_capitals(
         t = cap_title[w]
         lo = cap_lower[w]
         ac = cap_allcaps[w]
+        mx = cap_mixed[w]
         total = t + lo
         if total < 15:
             continue
-        if ac >= t:
-            continue  # Skip acronyms like США / СССР / API / HTTP
+        if ac >= t or mx >= t:
+            continue  # Skip acronyms (США/API/HTTP) and mixed-case brands (DeepSeek/ChatGPT/GitHub/YouTube/iPhone)
         pct = min(100, max(0, round(100.0 * t / total)))
         if pct >= 50:
             entries[w] = pct
+    for w, pct in modern_caps.items():
+        if w in vocab_set and w not in fn_words and w not in never_suggest:
+            if cap_mixed[w] > cap_title[w]:
+                continue
+            entries[w] = max(entries.get(w, 0), min(100, max(50, pct)))
     if lang == "en":
         for w in EN_ALWAYS_CAPITAL:
             if w in vocab_set:
@@ -1507,6 +1779,52 @@ def write_or_check(path: Path, data: bytes, check_only: bool) -> None:
         path.write_bytes(data)
 
 
+def load_modern_build_files(source_dir: Path, lang: str):
+    """Load intermediate outputs produced by scripts/prepare-modern-lexicon.py."""
+    bdir = source_dir / "modern-build"
+    word_re = WORD[lang].fullmatch
+
+    def read_set(name: str) -> set[str]:
+        p = bdir / name
+        if not p.exists():
+            return set()
+        return {
+            w.strip().lower()
+            for w in p.read_text(encoding="utf-8").splitlines()
+            if w.strip() and word_re(w.strip().lower())
+        }
+
+    modern_clean = read_set(f"clean-dict-{lang}.txt")
+    valid_only = read_set(f"valid-only-{lang}.txt")
+
+    curated_core: dict[str, tuple[str, int]] = {}
+    cc_path = bdir / f"curated-core-{lang}.tsv"
+    if cc_path.exists():
+        for line in cc_path.read_text(encoding="utf-8").splitlines():
+            parts = line.split("\t")
+            if len(parts) == 3:
+                w = parts[0].strip().lower()
+                if word_re(w):
+                    curated_core[w] = (parts[1].strip(), int(parts[2]))
+
+    modern_caps: dict[str, int] = {}
+    mc_path = bdir / f"modern-caps-{lang}.tsv"
+    if mc_path.exists():
+        for line in mc_path.read_text(encoding="utf-8").splitlines():
+            if "\t" in line:
+                w, pct = line.split("\t", 1)
+                w = w.strip().lower()
+                if word_re(w) and pct.strip().isdigit():
+                    modern_caps[w] = int(pct.strip())
+
+    print(
+        f"modern-build {lang}: clean={len(modern_clean):,}, valid_only={len(valid_only):,}, "
+        f"curated_core={len(curated_core):,}, caps={len(modern_caps):,}",
+        file=sys.stderr, flush=True,
+    )
+    return modern_clean, valid_only, curated_core, modern_caps
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("source_dir", type=Path, help="directory with pinned corpus & dictionary files")
@@ -1531,15 +1849,23 @@ def main() -> None:
         "ru": load_repo_wordlist(DICT_DIR / "ru.txt", "ru"),
         "en": load_repo_wordlist(DICT_DIR / "en.txt", "en"),
     }
+    repo_modern = {
+        "ru": load_repo_wordlist(DICT_DIR / "ru-modern.txt", "ru") if (DICT_DIR / "ru-modern.txt").exists() else {},
+        "en": load_repo_wordlist(DICT_DIR / "en-modern.txt", "en") if (DICT_DIR / "en-modern.txt").exists() else {},
+    }
+    modern_pools = {lang: load_modern_build_files(args.source_dir, lang) for lang in ("ru", "en")}
 
-    # Step 1: Carve held-out Tatoeba sentences BEFORE counting any n-grams
+    # Step 1: Carve BOTH classic Tatoeba held-out AND Modern 2023-2025 held-out BEFORE counting any n-grams
     heldout_keys: dict[str, set[str]] = {}
     heldout_outputs: dict[Path, bytes] = {}
     for lang in ("ru", "en"):
         gz_bytes, keys, count = carve_heldout(args.source_dir, lang, blocked_en)
-        heldout_keys[lang] = keys
         heldout_outputs[GATE_DIR / f"{lang}-heldout.tsv.gz"] = gz_bytes
-        print(f"heldout {lang}: {count} sentences carved ({len(gz_bytes)} bytes)", file=sys.stderr, flush=True)
+        print(f"heldout {lang}: {count} Tatoeba sentences carved ({len(gz_bytes)} bytes)", file=sys.stderr, flush=True)
+        mod_gz, mod_keys, mod_count = carve_modern_heldout(args.source_dir, lang, blocked_en, keys)
+        heldout_outputs[GATE_DIR / f"{lang}-modern-heldout.tsv.gz"] = mod_gz
+        print(f"modern-heldout {lang}: {mod_count} 2023-2025 sentences carved ({len(mod_gz)} bytes)", file=sys.stderr, flush=True)
+        heldout_keys[lang] = keys | mod_keys
 
     # Step 2: Pass 1 unigrams + capitalization stats for both languages
     p1 = {}
@@ -1547,15 +1873,17 @@ def main() -> None:
         p1[lang] = pass1_unigrams_and_capitals(args.source_dir, lang, heldout_keys[lang])
 
     # Step 3: Build never-suggest.tsv from full RU/EN word universes
-    ru_universe = set(p1["ru"][0].keys()) | set(repo_aosp["ru"]) | set(repo_freq["ru"]) | ru_words_all
-    en_universe = set(p1["en"][0].keys()) | set(repo_aosp["en"]) | set(repo_freq["en"]) | blocked_en
+    ru_universe = set(p1["ru"][0].keys()) | set(repo_aosp["ru"]) | set(repo_freq["ru"]) | set(repo_modern["ru"]) | ru_words_all
+    en_universe = set(p1["en"][0].keys()) | set(repo_aosp["en"]) | set(repo_freq["en"]) | set(repo_modern["en"]) | blocked_en
     never_suggest_bytes, never_suggest_sets = build_never_suggest(ru_universe, en_universe, blocked_en)
     del ru_universe, en_universe
 
-    # Step 4: Build clean reference dicts for vocab gating
+    # Step 4: Build clean reference dicts for vocab gating (modern Wiktionary/ESDB/cspell/curated included, valid_only excluded)
     clean_dict = {
-        "ru": (ru_words_all | set(repo_aosp["ru"]) | eyo_all_forms | SINGLE["ru"]) - RU_HYPHEN_DROPPED - RU_TYPO_TRAPS,
-        "en": (set(repo_aosp["en"]) | SINGLE["en"]) - EN_BROKEN_CONTRACTIONS - EN_CONTRACTIONS_STRIPPED - EN_TYPO_TRAPS,
+        "ru": (ru_words_all | set(repo_aosp["ru"]) | set(repo_modern["ru"]) | modern_pools["ru"][0] | eyo_all_forms | SINGLE["ru"])
+        - modern_pools["ru"][1] - RU_HYPHEN_DROPPED - RU_TYPO_TRAPS,
+        "en": (set(repo_aosp["en"]) | set(repo_modern["en"]) | modern_pools["en"][0] | SINGLE["en"])
+        - modern_pools["en"][1] - EN_BROKEN_CONTRACTIONS - EN_CONTRACTIONS_STRIPPED - EN_TYPO_TRAPS,
     }
     for w in list(clean_dict["ru"]):
         if "ё" in w:
@@ -1572,14 +1900,18 @@ def main() -> None:
 
     # Step 5: Per-language HXTM v3, HXTR v1, HXVB v1, .capitals + 100% round-trip verification
     for lang in ("ru", "en"):
-        uni_raw, uni_edited, uni_weighted, cap_title, cap_lower, cap_allcaps, corpus_scales = p1[lang]
+        uni_raw, uni_edited, uni_non_tatoeba, uni_weighted, cap_title, cap_lower, cap_allcaps, cap_mixed, corpus_scales = p1[lang]
+        modern_clean, valid_only, curated_core, modern_caps = modern_pools[lang]
         alpha_table, char_to_code, _ = build_alphabet(lang)
         vocab, word_idx, uni_probs, uni_costs = select_hextm_vocab(
             lang,
             uni_raw,
             uni_edited,
+            uni_non_tatoeba,
             uni_weighted,
             clean_dict[lang],
+            valid_only,
+            curated_core,
             repo_aosp[lang],
             repo_freq[lang],
             never_suggest_sets[lang],
@@ -1616,10 +1948,15 @@ def main() -> None:
         validb_bytes, validb_words_utf8 = build_validb_for_lang(
             lang,
             vocab,
+            uni_costs,
             uni_raw,
             uni_edited,
             repo_aosp[lang],
             repo_freq[lang],
+            repo_modern[lang],
+            modern_clean,
+            valid_only,
+            curated_core,
             ru_words_lower if lang == "ru" else set(),
             ru_words_all if lang == "ru" else set(),
             ru_yo_map if lang == "ru" else {},
@@ -1630,7 +1967,7 @@ def main() -> None:
 
         # .capitals
         cap_bytes, cap_count = build_capitals(
-            lang, set(vocab), cap_title, cap_lower, cap_allcaps, never_suggest_sets[lang]
+            lang, set(vocab), cap_title, cap_lower, cap_allcaps, cap_mixed, never_suggest_sets[lang], modern_caps
         )
 
         typing_outputs[f"{lang}.hextm"] = hextm_bytes

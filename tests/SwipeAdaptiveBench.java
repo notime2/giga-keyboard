@@ -901,9 +901,11 @@ public final class SwipeAdaptiveBench {
             SimBoard kb = ru ? ruKb : enKb;
             TypingModel tm = loadModel(typingDir, ru);
             TrigramModel tri = TrigramModel.fromPath(typingDir.resolve(lang + ".hxtr"));
+            Path modern = dictsDir.resolve(lang + "-modern.txt");
             WordTable table = SwipeDecoder.mergedTable(
                 Files.newBufferedReader(dictsDir.resolve(lang + ".txt"), StandardCharsets.UTF_8),
-                Files.newBufferedReader(dictsDir.resolve(lang + "-aosp.txt"), StandardCharsets.UTF_8), ru);
+                Files.newBufferedReader(dictsDir.resolve(lang + "-aosp.txt"), StandardCharsets.UTF_8),
+                Files.isRegularFile(modern) ? Files.newBufferedReader(modern, StandardCharsets.UTF_8) : null, ru);
             SwipeDecoder stockDec = new SwipeDecoder(table, kb.swipeCenters);
             List<WordItem> items = buildWordStream(ru, gateDir.resolve(lang + "-heldout.tsv.gz"), table, tm, 1600);
 

@@ -330,6 +330,10 @@ final class SwipeDecoder {
     }
 
     static List<Entry> merged(Reader conversations, Reader general, boolean russian) throws IOException {
+        return merged(conversations, general, null, russian);
+    }
+
+    static List<Entry> merged(Reader conversations, Reader general, Reader modern, boolean russian) throws IOException {
         Map<String, Entry> result = new LinkedHashMap<>();
         for (Entry e : read(conversations, russian, 32000)) {
             Entry prev = result.get(e.word);
@@ -339,13 +343,24 @@ final class SwipeDecoder {
             Entry prev = result.get(e.word);
             if (prev == null || e.count > prev.count) result.put(e.word, e);
         }
+        if (modern != null) {
+            for (Entry e : read(modern, russian, WordLexicon.CAP)) {
+                Entry prev = result.get(e.word);
+                if (prev == null || e.count > prev.count) result.put(e.word, e);
+            }
+        }
         return new ArrayList<>(result.values());
     }
 
     static WordTable mergedTable(Reader conversations, Reader general, boolean russian) throws IOException {
+        return mergedTable(conversations, general, null, russian);
+    }
+
+    static WordTable mergedTable(Reader conversations, Reader general, Reader modern, boolean russian) throws IOException {
         WordTable.Builder out = new WordTable.Builder(131072);
         readInto(conversations, russian, 32000, out);
         readInto(general, russian, WordLexicon.CAP, out);
+        if (modern != null) readInto(modern, russian, WordLexicon.CAP, out);
         return out.build();
     }
 

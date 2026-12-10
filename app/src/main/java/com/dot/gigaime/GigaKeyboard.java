@@ -177,6 +177,7 @@ public final class GigaKeyboard extends InputMethodService {
         final StringBuilder raw = new StringBuilder();
         final ArrayList<SpatialDecoder.Tap> taps = new ArrayList<>();
         final ArrayList<SpatialDecoder.Tap> baselineTaps = new ArrayList<>();
+        final ArrayList<Integer> pendingEnds = new ArrayList<>();
         boolean russian;
         InputConnection connection;
         EditorInfo editor;
@@ -186,6 +187,7 @@ public final class GigaKeyboard extends InputMethodService {
             raw.setLength(0);
             taps.clear();
             baselineTaps.clear();
+            pendingEnds.clear();
             connection = null;
             editor = null;
             startPos = -1;
@@ -193,6 +195,28 @@ public final class GigaKeyboard extends InputMethodService {
         }
         int length() { return raw.length(); }
         boolean isEmpty() { return raw.length() == 0; }
+        void expectEnd(int end) {
+            expectedEnd = end;
+            if (end >= 0) {
+                if (pendingEnds.size() >= 32) pendingEnds.remove(0);
+                pendingEnds.add(Integer.valueOf(end));
+            }
+        }
+        boolean matchesSelection(int cur) {
+            if (cur < 0) return false;
+            if (expectedEnd < 0) return true;
+            if (cur == expectedEnd) {
+                pendingEnds.clear();
+                return true;
+            }
+            for (int i = pendingEnds.size() - 1; i >= 0; i--) {
+                if (pendingEnds.get(i).intValue() == cur) {
+                    pendingEnds.subList(0, i + 1).clear();
+                    return true;
+                }
+            }
+            return false;
+        }
         void popLast() {
             int n = raw.length();
             if (n <= 0) { clear(); return; }
@@ -927,7 +951,8 @@ public final class GigaKeyboard extends InputMethodService {
                             (!Character.isWhitespace(next.charAt(0)) && !Character.isSpaceChar(next.charAt(0)))) text=", ";
                 }
             }
-            int before=cursor;
+            int before = (isWordChar && !tapBuffer.isEmpty() && tapBuffer.connection == c
+                && tapBuffer.editor == e && tapBuffer.expectedEnd >= 0) ? tapBuffer.expectedEnd : cursor;
             c.beginBatchEdit();
             try {
                 boolean trimmed=trim && c.deleteSurroundingText(1,0);
@@ -953,8 +978,82 @@ public final class GigaKeyboard extends InputMethodService {
         }
     }
 
+    private static boolean isWordBoundaryNeighbor(char ch) {
+        return Character.isLetterOrDigit(ch) || ch == '_';
+    }
+
+    private static boolean isAttachedLeft(String text, int wordStart) {
+        if (wordStart <= 0) return false;
+        char prev = text.charAt(wordStart - 1);
+        if (isWordBoundaryNeighbor(prev)) return true;
+        return (prev == '-' || prev == '\'' || prev == '\u2019')
+            && wordStart >= 2 && Character.isLetter(text.charAt(wordStart - 2));
+    }
+
+    private static boolean hasWordCharAfterCursor(InputConnection c) {
+        if (c == null) return false;
+        CharSequence after = c.getTextAfterCursor(1, 0);
+        return after != null && after.length() > 0 && isWordBoundaryNeighbor(after.charAt(0));
+    }
+
+    private static boolean isScriptLetter(char ch, boolean ru) {
+        char lo = Character.toLowerCase(ch);
+        return ru ? ((lo >= 'а' && lo <= 'я') || lo == 'ё') : (lo >= 'a' && lo <= 'z');
+    }
+
+    private static boolean isHydratablePrefixChar(String s, int idx, boolean ru) {
+        char ch = s.charAt(idx);
+        if (isScriptLetter(ch, ru)) return true;
+        boolean join = ru ? (ch == '-') : (ch == '\'' || ch == '\u2019');
+        return join && idx > 0 && idx + 1 < s.length()
+            && isScriptLetter(s.charAt(idx - 1), ru) && isScriptLetter(s.charAt(idx + 1), ru);
+    }
+
+    /**
+     * When starting a fresh {@code tapBuffer} while editing the tail of an existing word
+     * (e.g. after deleting a typo at the end and retyping its suffix), hydrate the preceding
+     * same-script prefix with explicit taps so suggestions/autocorrect act on the whole word
+     * instead of a trailing fragment.
+     *
+     * @return {@code 0} for a clean word start, {@code 1} if a prefix was hydrated,
+     *         {@code -1} if the cursor is attached to a non-hydratable token.
+     */
+    private int hydrateTapBufferPrefix(InputConnection c, char ch, int endAfterCommit) {
+        CharSequence before = c.getTextBeforeCursor(WordLexicon.MAX + 2, 0);
+        if (before == null) return -1;
+        String s = before.toString();
+        int len = s.length();
+        if (len == 0 || s.charAt(len - 1) != ch) return -1;
+        if (len == 1) return 0;
+        if (!isAttachedLeft(s, len - 1)) return 0;
+        if (!autocorrect.isReady(russian)) return -1;
+
+        int wordStart = len - 1;
+        while (wordStart > 0 && isHydratablePrefixChar(s, wordStart - 1, russian)) {
+            wordStart--;
+        }
+        int prefixLen = (len - 1) - wordStart;
+        if (prefixLen <= 0 || prefixLen + 1 > WordLexicon.MAX) return -1;
+        if (wordStart == 0 && len == WordLexicon.MAX + 2) return -1;
+        if (wordStart > 0 && isAttachedLeft(s, wordStart)) return -1;
+
+        for (int i = wordStart; i < len - 1; i++) {
+            char pc = s.charAt(i);
+            SpatialDecoder.Tap pt = autocorrect.scoreExplicitTap(russian, Character.toLowerCase(pc));
+            if (pt == null) {
+                tapBuffer.clear();
+                return -1;
+            }
+            tapBuffer.raw.append(pc);
+            tapBuffer.taps.add(pt);
+            tapBuffer.baselineTaps.add(pt);
+        }
+        tapBuffer.startPos = endAfterCommit >= prefixLen + 1 ? endAfterCommit - prefixLen - 1 : -1;
+        return 1;
+    }
+
     private void recordTypedChar(InputConnection c, EditorInfo e, char ch, boolean fromHold, int endAfterCommit) {
-        if (c == null || !canOffer(e)) {
+        if (c == null || !canOffer(e) || hasWordCharAfterCursor(c)) {
             tapBuffer.clear();
             return;
         }
@@ -966,6 +1065,15 @@ public final class GigaKeyboard extends InputMethodService {
             tapBuffer.startPos = endAfterCommit >= 1 ? endAfterCommit - 1 : -1;
         } else if (tapBuffer.isEmpty() && endAfterCommit >= 1) {
             tapBuffer.startPos = endAfterCommit - 1;
+        }
+        boolean hydratedPrefix = false;
+        if (tapBuffer.isEmpty()) {
+            int status = hydrateTapBufferPrefix(c, ch, endAfterCommit);
+            if (status < 0) {
+                tapBuffer.clear();
+                return;
+            }
+            hydratedPrefix = (status > 0);
         }
         if (tapBuffer.length() >= WordLexicon.MAX) {
             tapBuffer.clear();
@@ -999,12 +1107,14 @@ public final class GigaKeyboard extends InputMethodService {
             tapBuffer.raw.append(ch);
             tapBuffer.taps.add(effTap);
             tapBuffer.baselineTaps.add(baseTap != null ? baseTap : effTap);
-            tapBuffer.expectedEnd = endAfterCommit;
+            tapBuffer.expectEnd(endAfterCommit);
         } else {
             tapBuffer.clear();
         }
 
-        if (adaptiveTouchEnabled && currentTouchPlane != null && expectAdaptiveEdit(1)) {
+        if (hydratedPrefix) {
+            clearAdaptiveInput();
+        } else if (adaptiveTouchEnabled && currentTouchPlane != null && expectAdaptiveEdit(1)) {
             long nowMs = SystemClock.uptimeMillis();
             if (adaptiveSwipeLabels.hasPending()
                     && adaptiveSwipeLabels.confirmPending(currentTouchPlane, nowMs)) {
@@ -1020,7 +1130,16 @@ public final class GigaKeyboard extends InputMethodService {
     }
 
     private void scheduleTapSuggestions(InputConnection c, EditorInfo e) {
+        if (hasWordCharAfterCursor(c)) {
+            tapBuffer.clear();
+            tapSuggestions = null;
+            clearChoices();
+            offerWord(false);
+            return;
+        }
         if (tapBuffer.length() < 2 || !autocorrect.isReady(russian)) {
+            tapSuggestions = null;
+            clearChoices();
             offerWord(false);
             return;
         }
@@ -1032,11 +1151,15 @@ public final class GigaKeyboard extends InputMethodService {
         CharSequence beforeRaw = c.getTextBeforeCursor(raw.length() + AutocorrectEngine.CONTEXT_WINDOW, 0);
         if (beforeRaw == null) return;
         String beforeStr = beforeRaw.toString();
-        if (!beforeStr.endsWith(raw)) {
+        int wordStartInBuf = beforeStr.length() - raw.length();
+        if (!beforeStr.endsWith(raw) || isAttachedLeft(beforeStr, wordStartInBuf)) {
             tapBuffer.clear();
+            tapSuggestions = null;
+            clearChoices();
+            offerWord(false);
             return;
         }
-        final String leftContext = beforeStr.substring(0, beforeStr.length() - raw.length());
+        final String leftContext = beforeStr.substring(0, wordStartInBuf);
         final PersonalDictionary.LangLexicon personal = PersonalDictionary.wordsIfLoaded(ru);
         final WordTable pBase = personal != null ? personal.base : WordTable.EMPTY;
         final WordTable pAdded = personal != null ? personal.added : WordTable.EMPTY;
@@ -1047,6 +1170,8 @@ public final class GigaKeyboard extends InputMethodService {
                 if (destroyed || gen != editGeneration || c != getCurrentInputConnection()
                         || e != getCurrentInputEditorInfo() || !isInputViewShown() || symbols) return;
                 if (res.suggestions.isEmpty() || (res.suggestions.size() == 1 && res.suggestions.get(0).equals(raw))) {
+                    tapSuggestions = null;
+                    clearChoices();
                     offerWord(false);
                     return;
                 }
@@ -1106,12 +1231,15 @@ public final class GigaKeyboard extends InputMethodService {
         if (ts != tapSuggestions) return;
         InputConnection c = getCurrentInputConnection();
         EditorInfo e = getCurrentInputEditorInfo();
-        if (c != ts.connection || e != ts.editor || !isInputViewShown() || !unselected(c)) {
+        if (c != ts.connection || e != ts.editor || !isInputViewShown() || !unselected(c)
+                || hasWordCharAfterCursor(c)) {
             clearChoices();
             return;
         }
-        CharSequence before = c.getTextBeforeCursor(ts.raw.length(), 0);
-        if (!ts.raw.contentEquals(nonNull(before))) {
+        CharSequence before = c.getTextBeforeCursor(ts.raw.length() + 2, 0);
+        String beforeStr = nonNull(before).toString();
+        int wordStart = beforeStr.length() - ts.raw.length();
+        if (!beforeStr.endsWith(ts.raw) || isAttachedLeft(beforeStr, wordStart)) {
             clearChoices();
             return;
         }
@@ -1230,15 +1358,13 @@ public final class GigaKeyboard extends InputMethodService {
             tapBuffer.clear();
             return false;
         }
+        if (hasWordCharAfterCursor(c)) { tapBuffer.clear(); return false; }
         CharSequence beforeRaw = c.getTextBeforeCursor(raw.length() + AutocorrectEngine.CONTEXT_WINDOW, 0);
         if (beforeRaw == null) { tapBuffer.clear(); return false; }
         String beforeStr = beforeRaw.toString();
         if (!beforeStr.endsWith(raw)) { tapBuffer.clear(); return false; }
         int wordStartInBuf = beforeStr.length() - raw.length();
-        if (wordStartInBuf > 0) {
-            char prevCh = beforeStr.charAt(wordStartInBuf - 1);
-            if (Character.isLetterOrDigit(prevCh) || prevCh == '_') { tapBuffer.clear(); return false; }
-        }
+        if (isAttachedLeft(beforeStr, wordStartInBuf)) { tapBuffer.clear(); return false; }
         String leftContext = beforeStr.substring(0, wordStartInBuf);
         PersonalDictionary.LangLexicon personal = PersonalDictionary.wordsIfLoaded(ru);
         WordTable pBase = personal != null ? personal.base : WordTable.EMPTY;
@@ -1485,10 +1611,18 @@ public final class GigaKeyboard extends InputMethodService {
         if(cached!=null) return cached;
         String base="dictionaries/"+PersonalDictionary.key(ru);
         try(var everyday=new InputStreamReader(getAssets().open(base+".txt"),StandardCharsets.UTF_8);
-            var general=new InputStreamReader(getAssets().open(base+"-aosp.txt"),StandardCharsets.UTF_8)) {
-            Lexicon words=new Lexicon(SwipeDecoder.mergedTable(everyday,general,ru));
+            var general=new InputStreamReader(getAssets().open(base+"-aosp.txt"),StandardCharsets.UTF_8);
+            var modern=openOptionalAssetReader(base+"-modern.txt")) {
+            Lexicon words=new Lexicon(SwipeDecoder.mergedTable(everyday,general,modern,ru));
             builtIn.set(i,words);
             return words;
+        }
+    }
+    private InputStreamReader openOptionalAssetReader(String path) {
+        try {
+            return new InputStreamReader(getAssets().open(path),StandardCharsets.UTF_8);
+        } catch(java.io.IOException ignored) {
+            return null;
         }
     }
     private void warmLexicon(boolean ru) {
@@ -2066,8 +2200,9 @@ public final class GigaKeyboard extends InputMethodService {
         if (deleted) {
             adaptiveSwipeLabels.onBackspace();
             if (hadActiveTap && singleCharDeleted) {
+                int prevExpected = tapBuffer.expectedEnd;
                 tapBuffer.popLast();
-                if (tapBuffer.expectedEnd > 0) tapBuffer.expectedEnd--;
+                if (!tapBuffer.isEmpty() && prevExpected > 0) tapBuffer.expectEnd(prevExpected - 1);
             } else {
                 tapBuffer.clear();
                 prevTapWord = null;
@@ -2283,9 +2418,24 @@ public final class GigaKeyboard extends InputMethodService {
             clearChoices();
         }
         if(undo!=null && undo.expectedEnd>=0 && cursor!=undo.expectedEnd) clearChoices();
-        if (!tapBuffer.isEmpty() && (cursor < 0 || (tapBuffer.expectedEnd >= 0 && cursor != tapBuffer.expectedEnd))) {
-            tapBuffer.clear();
-            if (tapSuggestions != null) clearChoices();
+        if (!tapBuffer.isEmpty() && !tapBuffer.matchesSelection(cursor)) {
+            InputConnection ic = getCurrentInputConnection();
+            boolean resynced = false;
+            if (cursor >= 0 && ic != null && ic == tapBuffer.connection && !hasWordCharAfterCursor(ic)
+                    && tapBuffer.expectedEnd >= 0 && Math.abs(cursor - tapBuffer.expectedEnd) <= 2) {
+                CharSequence b = ic.getTextBeforeCursor(tapBuffer.length() + 2, 0);
+                String bs = b == null ? "" : b.toString();
+                int ws = bs.length() - tapBuffer.length();
+                if (bs.endsWith(tapBuffer.raw.toString()) && !isAttachedLeft(bs, ws)) {
+                    tapBuffer.expectedEnd = cursor;
+                    tapBuffer.pendingEnds.clear();
+                    resynced = true;
+                }
+            }
+            if (!resynced) {
+                tapBuffer.clear();
+                if (tapSuggestions != null) clearChoices();
+            }
         }
         if (lastAutocorrect != null && (cursor < 0 || (lastAutocorrect.expectedEnd >= 0 && cursor != lastAutocorrect.expectedEnd))) {
             clearChoices();
