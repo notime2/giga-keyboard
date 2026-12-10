@@ -204,7 +204,8 @@ public final class TypingGate {
                 new InputStreamReader(new GZIPInputStream(Files.newInputStream(gzPath)), StandardCharsets.UTF_8))) {
             String line;
             while ((line = br.readLine()) != null) {
-                String t = line.trim();
+                int tab = line.indexOf('\t');
+                String t = (tab >= 0 ? line.substring(tab + 1) : line).trim();
                 if (!t.isEmpty()) lines.add(t);
             }
         }
@@ -381,7 +382,12 @@ public final class TypingGate {
 
     private static void runHeldOutEval(boolean ru, List<String> sentences, TypingModel model,
                                        TrigramModel trigrams, SimKeyboard kb) {
-        String lang = ru ? "RU" : "EN";
+        runHeldOutEval(ru, ru ? "RU" : "EN", sentences, model, trigrams, kb);
+    }
+
+    private static void runHeldOutEval(boolean ru, String label, List<String> sentences, TypingModel model,
+                                       TrigramModel trigrams, SimKeyboard kb) {
+        String lang = label;
         AutocorrectEngine stage1 = new AutocorrectEngine();
         AutocorrectEngine stage2 = new AutocorrectEngine();
         if (ru) {
@@ -601,9 +607,11 @@ public final class TypingGate {
     private static void runSwipeAblation(boolean ru, Path dictsDir, List<String> sentences,
                                          TypingModel model, TrigramModel trigrams, SimKeyboard kb) throws IOException {
         String lang = ru ? "ru" : "en";
+        Path modern = dictsDir.resolve(lang + "-modern.txt");
         WordTable table = SwipeDecoder.mergedTable(
             Files.newBufferedReader(dictsDir.resolve(lang + ".txt"), StandardCharsets.UTF_8),
-            Files.newBufferedReader(dictsDir.resolve(lang + "-aosp.txt"), StandardCharsets.UTF_8), ru);
+            Files.newBufferedReader(dictsDir.resolve(lang + "-aosp.txt"), StandardCharsets.UTF_8),
+            Files.isRegularFile(modern) ? Files.newBufferedReader(modern, StandardCharsets.UTF_8) : null, ru);
         SwipeDecoder dec = new SwipeDecoder(table, kb.swipeCenters);
         Random rng = new Random(ru ? 7771L : 7772L);
         int limit = Math.min(400, sentences.size());
@@ -645,9 +653,11 @@ public final class TypingGate {
 
     private static void runRecordedRussianSwipes(Path replay, Path dictionaries, TypingModel model,
                                                 TrigramModel trigrams) throws IOException {
+        Path modern = dictionaries.resolve("ru-modern.txt");
         WordTable table = SwipeDecoder.mergedTable(
             Files.newBufferedReader(dictionaries.resolve("ru.txt"), StandardCharsets.UTF_8),
-            Files.newBufferedReader(dictionaries.resolve("ru-aosp.txt"), StandardCharsets.UTF_8), true);
+            Files.newBufferedReader(dictionaries.resolve("ru-aosp.txt"), StandardCharsets.UTF_8),
+            Files.isRegularFile(modern) ? Files.newBufferedReader(modern, StandardCharsets.UTF_8) : null, true);
         Map<String, SwipeDecoder> layouts = new HashMap<>();
         int total = 0, first = 0, topThree = 0, rejected = 0;
         try (BufferedReader input = Files.newBufferedReader(replay, StandardCharsets.UTF_8)) {
@@ -720,8 +730,17 @@ public final class TypingGate {
 
         List<String> ruSent = loadHeldOutSentences(gateDir.resolve("ru-heldout.tsv.gz"));
         List<String> enSent = loadHeldOutSentences(gateDir.resolve("en-heldout.tsv.gz"));
-        runHeldOutEval(true, ruSent, ruModel, ruTri, ruKb);
-        runHeldOutEval(false, enSent, enModel, enTri, enKb);
+        runHeldOutEval(true, "RU (Tatoeba)", ruSent, ruModel, ruTri, ruKb);
+        runHeldOutEval(false, "EN (Tatoeba)", enSent, enModel, enTri, enKb);
+
+        Path ruModPath = gateDir.resolve("ru-modern-heldout.tsv.gz");
+        Path enModPath = gateDir.resolve("en-modern-heldout.tsv.gz");
+        if (Files.isRegularFile(ruModPath)) {
+            runHeldOutEval(true, "RU (Modern 2023-2025)", loadHeldOutSentences(ruModPath), ruModel, ruTri, ruKb);
+        }
+        if (Files.isRegularFile(enModPath)) {
+            runHeldOutEval(false, "EN (Modern 2023-2025)", loadHeldOutSentences(enModPath), enModel, enTri, enKb);
+        }
 
         runSwipeAblation(true, dictsDir, ruSent, ruModel, ruTri, ruKb);
         runSwipeAblation(false, dictsDir, enSent, enModel, enTri, enKb);

@@ -633,6 +633,13 @@ public final class SpatialDecoder {
             if (margin >= requiredMargin) {
                 return new Decision(best.word, literalKnown, literalTotal, margin, scored);
             }
+            // 2b. Unambiguous 1-edit (omission/insertion/transposition) fallback for unknown words of length >= 6
+            // whose dictionary match lies in the lower-frequency tail of hextm (where EDIT_COST=7.0 would
+            // otherwise prevent auto-correction against oovUnigramCost even with zero ambiguity).
+            if (!literalKnown && lower.length() >= 6
+                    && qualifiesForUnambiguousLongOovEdit(lower, literalSpatial, best, scored)) {
+                return new Decision(best.word, false, literalTotal, margin, scored);
+            }
         }
 
         // 3. Unknown-word unambiguous 1-substitution spelling fallback (e.g., "definately", "seperate", "извените")
@@ -962,6 +969,48 @@ public final class SpatialDecoder {
         double splitSpatial = (parts.size() - 1) * DEFAULT_MISSED_SPACE_COST;
         double total = splitSpatial + lmWeight * dpLmSum[n];
         return new ScoredCandidate(phrase, -1, splitSpatial, dpLmSum[n], total, 0, true, false);
+    }
+
+    /**
+     * Checks whether {@code best} is an unambiguous single-edit (omission, insertion, or transposition)
+     * match for a long unknown token ({@code len >= 6}), preventing high-tail unigram costs in
+     * {@code hextm} from blocking obvious fixes like {@code "нейронкй" -> "нейронкой"}.
+     */
+    private boolean qualifiesForUnambiguousLongOovEdit(String lower, double literalSpatial,
+                                                       ScoredCandidate best,
+                                                       List<ScoredCandidate> scored) {
+        if (best.isSplit || best.edits != 1) return false;
+        if (best.word.length() < 6) return false;
+        // Compare spatial delta relative to literalSpatial so realistic off-center human taps across
+        // 6+ letters do not inflate the edit penalty (pure 1-char omission/insertion has delta == EDIT_COST).
+        if ((best.spatialCost - literalSpatial) > EDIT_COST + 1.5) return false;
+        // Preserve leading character (or allow leading adjacent transposition) to avoid wild guesses.
+        boolean leadOk = best.word.charAt(0) == lower.charAt(0)
+            || (best.word.length() == lower.length()
+                && best.word.charAt(0) == lower.charAt(1)
+                && best.word.charAt(1) == lower.charAt(0));
+        if (!leadOk) return false;
+        // Require strict unambiguity against any runner-up non-literal candidate
+        // (ignoring pure hyphen/apostrophe spelling variants of the same winner, e.g. вайбкодинг / вайб-кодинг).
+        String bestCompact = stripJoins(best.word);
+        for (int i = 0; i < scored.size(); i++) {
+            ScoredCandidate other = scored.get(i);
+            if (other == best || other.word.equals(lower) || other.word.equals(best.word)) continue;
+            if (!other.isSplit && stripJoins(other.word).equals(bestCompact)) continue;
+            if ((other.totalCost - best.totalCost) < 3.5) return false;
+            break;
+        }
+        return true;
+    }
+
+    private static String stripJoins(String s) {
+        if (s.indexOf('-') < 0 && s.indexOf('\'') < 0) return s;
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c != '-' && c != '\'') sb.append(c);
+        }
+        return sb.toString();
     }
 
     /**

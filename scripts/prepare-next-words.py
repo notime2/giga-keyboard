@@ -1,46 +1,109 @@
 #!/usr/bin/env python3
-"""Build app/src/main/assets/dictionaries/next-words.bin from pinned open corpora.
+"""Build app/src/main/assets/dictionaries/next-words.bin from pinned open corpora (Variant C).
 
 Model: per-language bigram and trigram continuation tables (top 3), mixed from
-Tatoeba, Leipzig web and Leipzig news with per-corpus normalisation. Trigram rows
-already contain the merged backoff result, so the keyboard just looks up
+Tatoeba (with OOV-name guard), DHPLT 2024_2025 (CC0), HPLT 3.0 Interactive Discussion
+2023-2024 (CC0), Leipzig web and Leipzig news 2024/2025 with per-corpus normalisation.
+Trigram rows already contain the merged backoff result, so the keyboard just looks up
 (previous two tokens) and falls back to (previous token). Tokens are lowercase
 words or the boundaries <s> (sentence start), "," , ":" and "—".
 
 Tokenisation and history must stay identical to NextWordLexicon.java; the JVM
 test replays tests/next-words-cases.tsv to check that.
 """
-import argparse, bz2, collections, hashlib, io, re, struct, sys, tarfile
+import argparse, bz2, collections, gzip, hashlib, io, json, re, struct, subprocess, sys, tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import taboo_filter
+
 ASSET = ROOT / "app/src/main/assets/dictionaries/next-words.bin"
 MAGIC = 0x474E5732  # "GNW2"
 LEIPZIG = "https://downloads.wortschatz-leipzig.de/corpora/"
+HPLT_DIACHRONIC = "https://data.hplt-project.org/three/diachronic/"
 SOURCES = {
-    "rus_sentences.tsv.bz2": ("https://downloads.tatoeba.org/exports/per_language/rus/rus_sentences.tsv.bz2",
-                              "217c6483d243b99b076c36f2dbbd4f9b879ae4a73b8ccfe4b93bf377c1d01ffc"),
-    "eng_sentences.tsv.bz2": ("https://downloads.tatoeba.org/exports/per_language/eng/eng_sentences.tsv.bz2",
-                              "06f0fe7ea94fb93fda0d5d75822890cfd0e7160ae5f535c6b8fea7e2c04db1fd"),
-    "rus-ru_web-public_2019_1M.tar.gz": (LEIPZIG + "rus-ru_web-public_2019_1M.tar.gz",
-                                         "e506259846b8738731af4d26287bb7ff7516193884446b4b24c82d0dea8964cd"),
-    "rus_news_2023_1M.tar.gz": (LEIPZIG + "rus_news_2023_1M.tar.gz",
-                                "9e09e5298f4a2a2dffed14d00478bbe61f02e53647986150879520c877e8f76d"),
-    "eng-com_web-public_2018_1M.tar.gz": (LEIPZIG + "eng-com_web-public_2018_1M.tar.gz",
-                                          "de8849fe30c7d5bf3502f620093232f4dceca10a6ac19a9ad49f474b62df0a5f"),
-    "eng_news_2023_1M.tar.gz": (LEIPZIG + "eng_news_2023_1M.tar.gz",
-                                "c8a5a5e72897aa5e367b0319c1884831c02aaf29bf81342de31ca1b1cc8f3e4c"),
-    "ldnoobw-en.txt": ("https://raw.githubusercontent.com/LDNOOBW/List-of-Dirty-Naughty-Obscene-and-Otherwise-Bad-Words/"
-                       "5faf2ba42d7b1c0977169ec3611df25a3c08eb13/en",
-                       "af851ecef1d5f212caba17339b12ac39cc2fef7d78c74876f67237644fcee8bd"),
+    "rus_sentences.tsv.bz2": (
+        "https://downloads.tatoeba.org/exports/per_language/rus/rus_sentences.tsv.bz2",
+        "217c6483d243b99b076c36f2dbbd4f9b879ae4a73b8ccfe4b93bf377c1d01ffc",
+    ),
+    "eng_sentences.tsv.bz2": (
+        "https://downloads.tatoeba.org/exports/per_language/eng/eng_sentences.tsv.bz2",
+        "06f0fe7ea94fb93fda0d5d75822890cfd0e7160ae5f535c6b8fea7e2c04db1fd",
+    ),
+    "rus-ru_web-public_2019_1M.tar.gz": (
+        LEIPZIG + "rus-ru_web-public_2019_1M.tar.gz",
+        "e506259846b8738731af4d26287bb7ff7516193884446b4b24c82d0dea8964cd",
+    ),
+    "rus_news_2024_1M.tar.gz": (
+        LEIPZIG + "rus_news_2024_1M.tar.gz",
+        "7df13a6ba25c47fde0e156c1ef670fce7a86b126ee9ff9d7246ba840ef964242",
+    ),
+    "eng-com_web-public_2018_1M.tar.gz": (
+        LEIPZIG + "eng-com_web-public_2018_1M.tar.gz",
+        "de8849fe30c7d5bf3502f620093232f4dceca10a6ac19a9ad49f474b62df0a5f",
+    ),
+    "eng_news_2025_1M.tar.gz": (
+        LEIPZIG + "eng_news_2025_1M.tar.gz",
+        "7cad9136013d27b6230841558d19c5ab39b18c502dce8ccd3a821fdf74b4081b",
+    ),
+    "dhplt-ru-2024_2025.jsonl.zst": (
+        HPLT_DIACHRONIC + "rus_Cyrl/2024_2025.jsonl.zst",
+        "31e54788b3a412719b27dbaa6c0d1ecd743c5fcec435eb6ad17aa7f7f023b055",
+    ),
+    "dhplt-en-2024_2025.jsonl.zst": (
+        HPLT_DIACHRONIC + "eng_Latn/2024_2025.jsonl.zst",
+        "1a037218087fc3969026506009b6e62c4a7d48e34a57099d7f71c091782b4adc",
+    ),
+    "modern/hplt3-id-ru.txt.gz": (
+        None,  # Extracted deterministically from pinned HPLT 3.0 byte ranges
+        "32e961149827f3787d9db0238ecc41d2dadc5e09d66822142d29fc3040a69d24",
+    ),
+    "modern/hplt3-id-en.txt.gz": (
+        None,
+        "9f4f39a1656f406d252365a8efc757a495a0ab6c2b1b2b2e67ed061bb6b60673",
+    ),
+    "ldnoobw-en.txt": (
+        "https://raw.githubusercontent.com/LDNOOBW/List-of-Dirty-Naughty-Obscene-and-Otherwise-Bad-Words/"
+        "5faf2ba42d7b1c0977169ec3611df25a3c08eb13/en",
+        "af851ecef1d5f212caba17339b12ac39cc2fef7d78c74876f67237644fcee8bd",
+    ),
 }
 CORPORA = {
-    "ru": {"tatoeba": "rus_sentences.tsv.bz2", "web": "rus-ru_web-public_2019_1M.tar.gz", "news": "rus_news_2023_1M.tar.gz"},
-    "en": {"tatoeba": "eng_sentences.tsv.bz2", "web": "eng-com_web-public_2018_1M.tar.gz", "news": "eng_news_2023_1M.tar.gz"},
+    "ru": {
+        "tatoeba": "rus_sentences.tsv.bz2",
+        "dhplt": "dhplt-ru-2024_2025.jsonl.zst",
+        "hplt3_id": "modern/hplt3-id-ru.txt.gz",
+        "web": "rus-ru_web-public_2019_1M.tar.gz",
+        "news": "rus_news_2024_1M.tar.gz",
+    },
+    "en": {
+        "tatoeba": "eng_sentences.tsv.bz2",
+        "dhplt": "dhplt-en-2024_2025.jsonl.zst",
+        "hplt3_id": "modern/hplt3-id-en.txt.gz",
+        "web": "eng-com_web-public_2018_1M.tar.gz",
+        "news": "eng_news_2025_1M.tar.gz",
+    },
 }
-WEIGHTS = {"tatoeba": 1.0, "web": 1.0, "news": 0.5}
+WEIGHTS = {"tatoeba": 0.70, "dhplt": 1.0, "hplt3_id": 0.50, "web": 0.40, "news": 0.45}
 BUDGET = {"ru": (60000, 120000), "en": (30000, 80000)}  # bigram, trigram contexts
 K = 3
+DHPLT_SENT_LIMIT = 900_000
+SENT_SPLIT = re.compile(r"(?<=[.!?…])\s+|\n+")
+DOC_SPAM_RE = {
+    "ru": re.compile(
+        r"казино|букмекер|фриспин|блэкджек|вавада|мостбет|1xbet|хбет|пинап|пин-ап|мелбет"
+        r"|даркнет|блэкспрут|кракен|гидр[ауы]|мефедрон|амфетамин|гашиш|метадон|экстази|мдма"
+        r"|сиалис|виагр|азартн(?:ых|ые|ая)|игровые автоматы|слот(?:ы|ов|ах)\s+(?:онлайн|казино)",
+        re.IGNORECASE,
+    ),
+    "en": re.compile(
+        r"\b(?:casino|casinos|sportsbook|sportsbooks|mostbet|1xbet|xbet|betwinner|melbet|bitstarz"
+        r"|megaways|wagering|playtech|netent|pokies|baccarat|jackpots|blackjack|roulette|freespins"
+        r"|erectile|cialis|viagra|clenbuterol|sildenafil|tadalafil|enlargement|cbd\s+gummies|thc\s+gummies)\b",
+        re.IGNORECASE,
+    ),
+}
 
 WORD = {"ru": re.compile(r"[а-яё]+(?:-[а-яё]+)*"), "en": re.compile(r"[a-z]+(?:'[a-z]+)*")}
 SINGLE = {"ru": set("авиксуоя"), "en": {"a", "i"}}
@@ -49,9 +112,12 @@ BOUNDARY = {".": START, "!": START, "?": START, "…": START,
             ",": ",", ";": ",", ":": ":", "—": "—", "–": "—", "-": "—"}
 SKIP = set("\"'«»“”„()[]")
 JOIN = set("-'’")
-RU_TABOO = re.compile(r"пизд|ху[йеяюи]|^(?:за|на|от|вы|по|у|до|раз|при|про|об|под|из|съ|отъ|подъ|въ|долбо|ъ)?ъ?[её]б(?:[аеилнутё]|$)"
-                      r"|^бля|^муд(?:ак|ил|о[хзв]|еб)|^пид[оа]р|^гандон|^шлюх|^сук(?:а|и|у|ой|ам|ин)|^сучк|^залуп|^дроч|^говн|^манд[аеуы]$")
-RU_TABOO_OK = re.compile(r"страх|псих")
+
+# Tatoeba Kabyle/meta artifact tokens excluded from next-word suggestions & contexts
+TATOEBA_ARTIFACTS = {
+    "ru": frozenset({"татоэба", "татоэбе", "татоэбы", "татоэбу", "зири", "янни", "меннад", "скура"}),
+    "en": frozenset({"ziri", "yanni", "rima", "mennad", "skura", "fadil", "kabyle", "kabylie", "tatoeba", "baya"}),
+}
 
 
 def letter(c): return c.isalpha()
@@ -112,10 +178,9 @@ def events(text, lang):
 
 
 def taboo(word, lang, blocked):
-    if lang == "ru":
-        w = word.replace("ё", "е")
-        return bool(RU_TABOO.search(w)) and not RU_TABOO_OK.search(w)
-    return word in blocked or any(part in blocked for part in word.split("'"))
+    if word in TATOEBA_ARTIFACTS[lang]:
+        return True
+    return taboo_filter.is_taboo(word, lang, blocked)
 
 
 def sha256(path):
@@ -132,16 +197,76 @@ def verify(directory):
         if sha256(path) != digest: raise SystemExit(f"SHA-256 mismatch for {path}")
 
 
-def sentences(directory, name):
+def ensure_dhplt_clean(directory: Path, lang: str, zst_name: str) -> Path:
+    """Deterministically materialize DHPLT_SENT_LIMIT clean quality sentences (cached in modern-build/)."""
+    out = directory / "modern-build" / f"dhplt-clean-{lang}.txt.gz"
+    if out.exists() and out.stat().st_size > 1_000_000:
+        return out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    src = directory / zst_name
+    print(f"Materializing {DHPLT_SENT_LIMIT:,} clean sentences from {zst_name} ...", file=sys.stderr, flush=True)
+    proc = subprocess.Popen(["zstd", "-dc", str(src)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    seen = set()
+    sents = []
+    spam_re = DOC_SPAM_RE[lang]
+    for raw_line in proc.stdout:
+        try:
+            obj = json.loads(raw_line)
+        except Exception:
+            continue
+        scores = obj.get("doc_scores") or []
+        if scores and scores[0] < 7.5:
+            continue
+        text = obj.get("text") or ""
+        if not text or spam_re.search(text):
+            continue
+        for s in SENT_SPLIT.split(text):
+            s = " ".join(s.split()).strip()
+            if not (20 <= len(s) <= 260):
+                continue
+            if "http://" in s or "https://" in s or "www." in s:
+                continue
+            k = dedup_key(s)
+            if not k or k in seen:
+                continue
+            seen.add(k)
+            sents.append(s)
+            if len(sents) >= DHPLT_SENT_LIMIT:
+                break
+        if len(sents) >= DHPLT_SENT_LIMIT:
+            break
+    proc.terminate()
+    proc.wait()
+    part = out.with_suffix(".gz.part")
+    with gzip.GzipFile(filename="", mode="wb", fileobj=open(part, "wb"), mtime=0) as gz:
+        gz.write(("\n".join(sents) + "\n").encode("utf-8"))
+    part.replace(out)
+    print(f"  Cached {out.name}: {len(sents):,} sentences ({out.stat().st_size:,} B)", file=sys.stderr, flush=True)
+    return out
+
+
+def sentences(directory, name, lang=None):
     path = directory / name
     if name.endswith(".bz2"):
-        with bz2.open(path, "rt", encoding="utf-8") as f:
+        with bz2.open(path, "rt", encoding="utf-8", errors="replace") as f:
             for line in f: yield line.rstrip("\n").split("\t", 2)[-1]
+    elif name.endswith(".jsonl.zst"):
+        clean = ensure_dhplt_clean(directory, lang or ("ru" if "-ru-" in name else "en"), name)
+        with gzip.open(clean, "rt", encoding="utf-8", errors="replace") as f:
+            for line in f: yield line.rstrip("\n")
+    elif name.endswith(".txt.gz"):
+        with gzip.open(path, "rt", encoding="utf-8", errors="replace") as f:
+            for line in f: yield line.rstrip("\n")
     else:
         stem = name[:-len(".tar.gz")]
         with tarfile.open(path, "r:gz") as tar:
-            member = tar.extractfile(f"{stem}/{stem}-sentences.txt")
-            for line in io.TextIOWrapper(member, encoding="utf-8"):
+            member = None
+            for m in tar.getmembers():
+                if m.isfile() and m.name.endswith("-sentences.txt"):
+                    member = m
+                    break
+            raw = tar.extractfile(member)
+            for line in io.TextIOWrapper(raw, encoding="utf-8", errors="replace"):
                 yield line.rstrip("\n").split("\t", 1)[-1]
 
 
@@ -151,15 +276,22 @@ def dedup_key(text):
 
 def corpus(directory, lang, name, keep=lambda key: True):
     seen = set()
-    for text in sentences(directory, CORPORA[lang][name]):
+    for text in sentences(directory, CORPORA[lang][name], lang):
         key = dedup_key(text)
-        if key in seen or not keep(key): continue
+        if not key or key in seen or not keep(key): continue
         seen.add(key)
         yield text
 
 
 def capital_i(word, lang):
     return lang == "en" and (word == "i" or word.startswith("i'"))
+
+
+def load_valid_only(directory: Path, lang: str) -> set[str]:
+    p = directory / "modern-build" / f"valid-only-{lang}.txt"
+    if not p.exists():
+        return set()
+    return {w.strip().lower() for w in p.read_text(encoding="utf-8").splitlines() if w.strip()}
 
 
 def count(lang, corpora):
@@ -197,13 +329,14 @@ def count(lang, corpora):
     return c2, c3
 
 
-def build(lang, c2, c3, blocked, budget=None):
+def build(lang, c2, c3, blocked, budget=None, valid_only=None):
     max2, max3 = budget or BUDGET[lang]
+    vo = valid_only or set()
     def ok(word, ctx_last):
-        if word == ctx_last or taboo(word, lang, blocked): return False
+        if word == ctx_last or word in vo or taboo(word, lang, blocked): return False
         return len(word) > 1 or word in SINGLE[lang]
     def bad_ctx(ctx):
-        return any(t not in (START, ",", ":", "—") and taboo(t, lang, blocked) for t in ctx)
+        return any(t not in (START, ",", ":", "—") and (t in vo or taboo(t, lang, blocked)) for t in ctx)
     def ranked(ctx, cnt, minc):
         total = sum(cnt.values())
         return total, [(w, c / total) for w, c in cnt.most_common() if ok(w, ctx[-1]) and c >= minc][:K]
@@ -272,8 +405,7 @@ def encode(tables):
 
 
 def blocked_words(directory):
-    return {w.strip().lower() for w in (directory / "ldnoobw-en.txt").read_text(encoding="utf-8").splitlines()
-            if w.strip() and " " not in w.strip()}
+    return taboo_filter.load_blocked_en(directory)
 
 
 def main():
@@ -287,13 +419,17 @@ def main():
         import urllib.request
         args.source_dir.mkdir(parents=True, exist_ok=True)
         for name, (url, _) in SOURCES.items():
-            if not (args.source_dir / name).exists(): urllib.request.urlretrieve(url, args.source_dir / name)
+            dest = args.source_dir / name
+            if not dest.exists() and url:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                urllib.request.urlretrieve(url, dest)
     verify(args.source_dir)
     blocked = blocked_words(args.source_dir)
     tables = {}
     for lang in CORPORA:
+        vo = load_valid_only(args.source_dir, lang)
         c2, c3 = count(lang, {n: corpus(args.source_dir, lang, n) for n in CORPORA[lang]})
-        tables[lang] = build(lang, c2, c3, blocked)
+        tables[lang] = build(lang, c2, c3, blocked, valid_only=vo)
         print(f"{lang}: {len(tables[lang][0])} bigram, {len(tables[lang][1])} trigram contexts", file=sys.stderr)
     data = encode(tables)
     if args.dump:

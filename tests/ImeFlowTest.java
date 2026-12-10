@@ -671,6 +671,21 @@ public final class ImeFlowTest extends Instrumentation {
             setSetupSwitch(false, "Автокоррекция", "Autocorrect");
         }
     }
+    private void touchWordJittered(String word) {
+        float[] ox = {0.26f, -0.24f, 0.22f, -0.28f, 0.25f, -0.20f, 0.27f, -0.25f};
+        float[] oy = {-0.20f, 0.22f, -0.18f, 0.24f, -0.22f, 0.19f, -0.21f, 0.20f};
+        for (int i = 0; i < word.length(); i++) {
+            String ch = word.substring(i, i + 1);
+            AccessibilityNodeInfo node = visibleImeNode(keyboardWindows(), ch, ch.toUpperCase(java.util.Locale.ROOT));
+            if (node == null) node = findNode(ch, ch.toUpperCase(java.util.Locale.ROOT));
+            Rect r = new Rect();
+            node.getBoundsInScreen(r);
+            int x = r.centerX() + Math.round(r.width() * ox[i % ox.length]);
+            int y = r.centerY() + Math.round(r.height() * oy[i % oy.length]);
+            gesture(new Rect[]{new Rect(x, y, x, y)}, 35);
+            SystemClock.sleep(25);
+        }
+    }
     private void testAutocorrect(String mode) {
         try {
             // 1. Default / OFF state
@@ -696,6 +711,43 @@ public final class ImeFlowTest extends Instrumentation {
             touchWord("чтото"); touchKey("Пробел");
             touchWord("еще"); touchKey("Пробел");
             expect("что-то еще ");
+
+            // 2a. Truncated high-frequency RU typo ("Приве как дела" -> "Привет как дела ")
+            //     and swipe priority "ввод" > "вод" on identical path "в-о-д"
+            resetAndFocus(app.normal);
+            if(findNode("RU","EN").getText().toString().equals("EN")) tap("EN");
+            touchWordJittered("приве"); touchKey("Пробел");
+            touchWord("как"); touchKey("Пробел");
+            touchWord("дела"); touchKey("Пробел");
+            expect("Привет как дела ");
+
+            clear();
+            glide("вод");
+            expect("ввод ");
+
+            setText("тестирую ");
+            glide("вод");
+            expect("тестирую ввод ");
+
+            // 2b. Real off-center fast taps on modern word omission ("нейронкй" -> "нейронкой")
+            //     and manual tail/mid-word edit without bogus 2-letter fragment suggestions ("оф"/"ой"/"тц")
+            setText("Привет, тестирую ввод ");
+            touchWordJittered("нейронкй");
+            touchKey("Пробел");
+            expect("Привет, тестирую ввод нейронкой ");
+
+            setText("Привет, тестирую ввод нейронкй");
+            touchKey("Удалить");
+            touchWordJittered("ой");
+            expectQuiet("manual tail edit нейронкой", "Привет, тестирую ввод нейронкой",
+                "оф", "ой", "тц", "рф", "+ нейронкой");
+
+            setText("Привет, тестирую ввод нейронкй");
+            runOnMainSync(() -> field.setSelection(field.length() - 1));
+            SystemClock.sleep(250);
+            touchWordJittered("о");
+            expectQuiet("manual mid-word edit нейронкой", "Привет, тестирую ввод нейронкой",
+                "оф", "ой", "тц", "рф", "+ нейронкой");
 
             tap("RU");
             SystemClock.sleep(1200); // warm EN mmap
@@ -821,9 +873,36 @@ public final class ImeFlowTest extends Instrumentation {
             throw new AssertionError("Accessibility click rejected: "+String.join(" or ",labels));
         SystemClock.sleep(450);
     }
+    private AccessibilityNodeInfo walkKey(AccessibilityNodeInfo node, String ch) {
+        if (node == null) return null;
+        if (node.isVisibleToUser()) {
+            CharSequence t = node.getText(), d = node.getContentDescription();
+            String ds = d == null ? "" : d.toString();
+            boolean isChip = ds.startsWith(NEXT_WORD) || ds.contains("вариант");
+            if (!isChip && t != null && (ch.contentEquals(t) || ch.toUpperCase(java.util.Locale.ROOT).contentEquals(t)))
+                return node;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo c = walkKey(node.getChild(i), ch);
+            if (c != null) return c;
+        }
+        return null;
+    }
+    private Rect findLetterKey(String ch) {
+        long end = SystemClock.uptimeMillis() + 10000;
+        do {
+            for (AccessibilityWindowInfo w : keyboardWindows()) {
+                if (w.getType() != AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue;
+                AccessibilityNodeInfo n = walkKey(w.getRoot(), ch);
+                if (n != null) { Rect r = new Rect(); n.getBoundsInScreen(r); return r; }
+            }
+            SystemClock.sleep(120);
+        } while (SystemClock.uptimeMillis() < end);
+        throw new AssertionError("Keyboard letter key not found: " + ch);
+    }
     private void glide(String word) {
         Rect[] path=new Rect[word.length()];
-        for(int i=0;i<word.length();i++) path[i]=find(word.substring(i,i+1));
+        for(int i=0;i<word.length();i++) path[i]=findLetterKey(word.substring(i,i+1));
         gesture(path,450);
     }
     private void inject(long down,int action,float x,float y) {
