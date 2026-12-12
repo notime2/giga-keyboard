@@ -12,6 +12,9 @@
 
     <string name="settings_swipe">Свайп и проверка</string>
     <string name="settings_swipe_enable">Набор свайпом</string>
+    <string name="settings_space_swipe_language">Смена языка свайпом по пробелу</string>
+    <string name="settings_space_swipe_language_hint">Быстрый свайп влево или вправо меняет язык. Чтобы двигать курсор, удержите пробел до появления стрелок. Если жест выключен, курсор двигается сразу.</string>
+    <string name="cursor_control">Курсор</string>
     <string name="settings_next_word">Подсказки следующего слова</string>
     <string name="settings_autocorrect">Автокоррекция</string>
     <string name="settings_autocorrect_hint">Исправляет опечатки по координатам касаний и контексту для RU и EN, офлайн. Отмена в одно касание.</string>
@@ -79,7 +82,7 @@
     <string name="settings_guide_voice">Диктовка</string>
     <string name="settings_guide_voice_body">Нажмите микрофон справа от пробела, говорите и нажмите его снова — или держите микрофон, пока говорите. За раз до %1$d секунд. Кнопка «✕» в панели прерывает диктовку. Текст не отправляется сам.</string>
     <string name="settings_guide_letters">Буквы и регистр</string>
-    <string name="settings_guide_letters_body">RU/EN меняет раскладку. Удержание «е» вводит «ё». Двойной пробел ставит точку. Двойной Shift включает и выключает Caps Lock. Удержание ⌫ удаляет символы или слова по настройке. Скольжение по пробелу двигает курсор. Удержание «,» открывает настройки.</string>
+    <string name="settings_guide_letters_body">Для смены языка нажмите RU/EN или быстро проведите по пробелу влево или вправо. Свайп можно отключить в настройках. Чтобы переместить курсор, удержите пробел и сдвиньте палец. Удержание е вводит ё. Двойной пробел ставит точку. Двойной Shift включает и выключает Caps Lock. Удержание ⌫ удаляет символы или слова по настройке. Удержание запятой открывает настройки.</string>
     <string name="settings_guide_symbols">Символы</string>
     <string name="settings_guide_symbols_body">Удержите «123», проведите к знаку и отпустите. Кнопка «=\\&lt;» в разделе «123» открывает вторую страницу символов.</string>
     <string name="settings_guide_privacy">Приватность</string>

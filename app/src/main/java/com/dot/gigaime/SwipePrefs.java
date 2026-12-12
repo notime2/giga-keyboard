@@ -9,6 +9,7 @@ import android.content.res.Configuration;
 final class SwipePrefs {
     private static final String STORE = "keyboard_options";
     private static final String SWIPE = "glide_typing";
+    private static final String SPACE_SWIPE_LANGUAGE = "space_swipe_language";
     static final String NEXT_WORD_SUGGESTIONS = "next_word_suggestions";
     static final String AUTOCORRECT = "autocorrect";
     static final String AUTO_YO = "auto_yo";
@@ -26,6 +27,8 @@ final class SwipePrefs {
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences(STORE,0); }
     static boolean enabled(Context c) { return prefs(c).getBoolean(SWIPE,true); }
     static void enabled(Context c, boolean value) { prefs(c).edit().putBoolean(SWIPE,value).apply(); }
+    static boolean spaceSwipeLanguage(Context c) { return prefs(c).getBoolean(SPACE_SWIPE_LANGUAGE, true); }
+    static void spaceSwipeLanguage(Context c, boolean value) { prefs(c).edit().putBoolean(SPACE_SWIPE_LANGUAGE, value).apply(); }
     static boolean nextWordSuggestions(Context c) {
         SharedPreferences options = prefs(c);
         if (options.contains(NEXT_WORD_SUGGESTIONS))

@@ -11,7 +11,9 @@ fi
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT; cd "$WORK"
 "$TOOLS/aapt2" link -I "$PLATFORM" --manifest "$ROOT/tests/fixture-manifest.xml" -o fixture.apk
 mkdir classes
-javac --release 11 -encoding UTF-8 -classpath "$PLATFORM" -d classes "$ROOT/tests/FixtureActivity.java" "$ROOT/tests/ImeFlowTest.java"
+javac --release 11 -encoding UTF-8 -classpath "$PLATFORM" -d classes \
+  "$ROOT/tests/FixtureActivity.java" "$ROOT/tests/ImeFlowTest.java" "$ROOT/tests/EditorEditTest.java" \
+  "$ROOT/app/src/main/java/com/dot/gigaime/EditorEdit.java"
 jar cf classes.jar -C classes .
 "$TOOLS/d8" --release --min-api 26 --lib "$PLATFORM" --output . classes.jar
 zip -q fixture.apk classes.dex

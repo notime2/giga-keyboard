@@ -8,6 +8,7 @@ import android.os.Bundle;
 import android.os.PersistableBundle;
 import android.os.SystemClock;
 import android.graphics.Rect;
+import android.text.InputFilter;
 import android.content.Intent;
 import android.content.ClipData;
 import android.content.ClipDescription;
@@ -30,6 +31,7 @@ public final class ImeFlowTest extends Instrumentation {
     private UiAutomation ui;
     private FixtureActivity app;
     private boolean holds, symbols, choices, comma, suggestions, autocorrect, learning;
+    private boolean overlap, spaceLanguage, filters, dictationEdits;
     private boolean nextWordsOff;
     private String acMode;
     private EditText field;
@@ -41,6 +43,10 @@ public final class ImeFlowTest extends Instrumentation {
         suggestions=args!=null && "suggestions".equals(args.getString("suite"));
         autocorrect=args!=null && "autocorrect".equals(args.getString("suite"));
         learning=args!=null && "learning".equals(args.getString("suite"));
+        overlap=args!=null && "overlap".equals(args.getString("suite"));
+        spaceLanguage=args!=null && "space-language".equals(args.getString("suite"));
+        filters=args!=null && "filters".equals(args.getString("suite"));
+        dictationEdits=args!=null && "dictation-edits".equals(args.getString("suite"));
         acMode=args!=null && args.getString("mode")!=null ? args.getString("mode") : "on";
         nextWordsOff=args!=null && "off".equals(args.getString("nextWords")); start();
     }
@@ -55,6 +61,29 @@ public final class ImeFlowTest extends Instrumentation {
             ui.setServiceInfo(settings);
             Intent intent=new Intent(getTargetContext(),FixtureActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             app=(FixtureActivity)startActivitySync(intent);
+            if(dictationEdits) {
+                Throwable[] failure={null};
+                runOnMainSync(()->{
+                    try { com.dot.gigaime.EditorEditTest.run(app.normal); }
+                    catch(Throwable ex) { failure[0]=ex; }
+                });
+                if(failure[0]!=null) throw new AssertionError(failure[0]);
+                out.putString("stream","\nPASS: dictation ranges, both selection directions, moved cursor and truncated input.\n");
+                finish(-1,out); return;
+            }
+            if(spaceLanguage) {
+                testSpaceLanguage();
+                out.putString("stream","\nPASS: space swipes, cursor hint before and during drag, cancellation, taps and settings switch.\n");
+                finish(-1,out); return;
+            }
+            if(overlap || filters) {
+                if(overlap) testOverlap();
+                else testFilters();
+                out.putString("stream",overlap
+                    ? "\nPASS: overlapping taps, both release orders, auto caps, cancellation and space drag.\n"
+                    : "\nPASS: filtered autocorrection, length limits, surrounding text and undo.\n");
+                finish(-1,out); return;
+            }
             if(symbols) {
                 focus(app.privateText);
                 testSymbolPages();
@@ -97,17 +126,26 @@ public final class ImeFlowTest extends Instrumentation {
                 out.putString("stream","\nPASS: Android 15 live autocorrect ("+acMode+") verified.\n");
                 finish(-1,out); return;
             }
-            focus(app.privateText);
+            // Wait for the keyboard to settle before sampling the first gesture's coordinates.
+            resetAndFocus(app.privateText);
             if(findNode("RU","EN").getText().toString().equals("EN")) tap("EN");
             for(String ru:new String[]{"да","привет"}) {
                 glide(ru); expect(ru+" "); clear();
             }
+            glide("чтото"); expect("что-то ");
+            glide("почемуто"); expect("что-то почему-то ");
+            tap(","); expect("что-то почему-то, ");
+            clear();
             tap("RU");
             for(String en:new String[]{"go","hello"}) {
                 glide(en); expect(en+" "); clear();
             }
+            tap("EN");
+            resetAndFocus(app.normal);
+            glide("чтото"); expect("Что-то ");
+            glide("почемуто"); expect("Что-то почему-то ");
             android.util.Log.i("GigaImeTest","PASS RU/EN swipe and insertion");
-            out.putString("stream","\nPASS: 4 continuous Android touch paths (да, привет, go, hello) typed via IME into a separate app with no-personalized-learning set.\n");
+            out.putString("stream","\nPASS: 8 RU/EN swipes, including что-то почему-то in normal and private editors, capitals and punctuation.\n");
             finish(-1,out);
         } catch(Throwable error) {
             out.putString("stream","\nFAIL: "+error+"\nWindows: "+windows()+"\n"+android.util.Log.getStackTraceString(error));
@@ -139,6 +177,193 @@ public final class ImeFlowTest extends Instrumentation {
         final String[] actual={""};
         runOnMainSync(() -> actual[0]=editor.getText().toString());
         return actual[0];
+    }
+    private void pointers(long down, int action, Rect[] keys, int... ids) {
+        MotionEvent.PointerProperties[] props=new MotionEvent.PointerProperties[ids.length];
+        MotionEvent.PointerCoords[] coords=new MotionEvent.PointerCoords[ids.length];
+        for(int i=0;i<ids.length;i++) {
+            props[i]=new MotionEvent.PointerProperties();
+            props[i].id=ids[i]; props[i].toolType=MotionEvent.TOOL_TYPE_FINGER;
+            coords[i]=new MotionEvent.PointerCoords();
+            coords[i].x=keys[ids[i]].exactCenterX(); coords[i].y=keys[ids[i]].exactCenterY();
+            coords[i].pressure=1; coords[i].size=.08f;
+        }
+        MotionEvent event=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,ids.length,
+            props,coords,0,0,1,1,0,0,InputDevice.SOURCE_TOUCHSCREEN,0);
+        try { if(!ui.injectInputEvent(event,true)) throw new AssertionError("Touch rejected"); }
+        finally { event.recycle(); }
+    }
+
+    private void overlap(Rect first, Rect second, int firstUp) {
+        long down=SystemClock.uptimeMillis();
+        Rect[] keys={first,second};
+        pointers(down,MotionEvent.ACTION_DOWN,keys,0);
+        SystemClock.sleep(42);
+        pointers(down,MotionEvent.ACTION_POINTER_DOWN | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT),keys,0,1);
+        SystemClock.sleep(25);
+        if(firstUp<0) {
+            pointers(down,MotionEvent.ACTION_CANCEL,keys,0,1);
+            return;
+        }
+        pointers(down,MotionEvent.ACTION_POINTER_UP | (firstUp << MotionEvent.ACTION_POINTER_INDEX_SHIFT),keys,0,1);
+        SystemClock.sleep(42);
+        pointers(down,MotionEvent.ACTION_UP,keys,1-firstUp);
+    }
+
+    private void testOverlap() {
+        resetAndFocus(app.normal);
+        if("EN".contentEquals(findNode("RU","EN").getText())) tap("EN");
+        for(int firstUp:new int[]{0,1}) {
+            resetAndFocus(app.normal);
+            overlap(findLetterKey("м"),findLetterKey("а"),firstUp);
+            expect("Ма");
+            overlap(find("Пробел"),findLetterKey("д"),firstUp);
+            expect("Ма д");
+            overlap(findLetterKey("а"),find("Пробел"),firstUp);
+            expect("Ма да ");
+        }
+        overlap(find("Пробел"), findLetterKey("а"), -1);
+        expectQuiet("cancelled pair","Ма да ");
+        dragSpace(-48,0,400,MotionEvent.ACTION_UP);
+        expectQuiet("space drag","Ма да ");
+        boolean[] moved={false};
+        runOnMainSync(()->moved[0]=field.getSelectionStart()<field.length());
+        if(!moved[0]) throw new AssertionError("Cursor did not move");
+        resetAndFocus(app.privateText);
+        tap("RU");
+        overlap(findLetterKey("g"),findLetterKey("o"),0);
+        overlap(find("Пробел"),findLetterKey("a"),1);
+        expect("go a");
+        tap("EN");
+    }
+
+    private void dragSpace(int dxDp, int dyDp, long holdMs, int endAction) {
+        Rect key=find("Пробел");
+        float x=key.exactCenterX(), y=key.exactCenterY();
+        float density=app.getResources().getDisplayMetrics().density;
+        long down=SystemClock.uptimeMillis();
+        inject(down,MotionEvent.ACTION_DOWN,x,y);
+        SystemClock.sleep(holdMs);
+        for(int i=1;i<=4;i++) {
+            SystemClock.sleep(18);
+            inject(down,MotionEvent.ACTION_MOVE,x+dxDp*density*i/4,y+dyDp*density*i/4);
+        }
+        inject(down,endAction,x+dxDp*density,y+dyDp*density);
+    }
+
+    private void testCursorHint(String seed) throws IOException {
+        Rect key=find("Пробел");
+        Rect letter=findLetterKey("м");
+        float x=key.exactCenterX(), y=key.exactCenterY();
+        float density=app.getResources().getDisplayMetrics().density;
+        String[] hint={"Курсор","Cursor"};
+        // A swipe begun before the hold threshold stays a swipe even if the finger pauses.
+        long down=SystemClock.uptimeMillis();
+        inject(down,MotionEvent.ACTION_DOWN,x,y);
+        inject(down,MotionEvent.ACTION_MOVE,x+48*density,y);
+        SystemClock.sleep(430);
+        if(visibleImeNode(keyboardWindows(),hint)!=null) throw new AssertionError("Cursor hint during language swipe");
+        inject(down,MotionEvent.ACTION_CANCEL,x+48*density,y);
+
+        down=SystemClock.uptimeMillis();
+        inject(down,MotionEvent.ACTION_DOWN,x,y);
+        SystemClock.sleep(430);
+        if(visibleImeNode(keyboardWindows(),hint)==null) throw new AssertionError("No cursor hint before movement");
+        if(!letter.equals(findLetterKey("м"))) throw new AssertionError("Cursor hint moved letter keys");
+        saveScreenshot("space-cursor.png");
+        inject(down,MotionEvent.ACTION_MOVE,x-12*density,y);
+        inject(down,MotionEvent.ACTION_MOVE,x-38*density,y);
+        if(visibleImeNode(keyboardWindows(),hint)==null) throw new AssertionError("Hint lost while dragging");
+        inject(down,MotionEvent.ACTION_UP,x-38*density,y);
+        expectQuiet("cursor hint after release",seed,hint);
+
+        down=SystemClock.uptimeMillis();
+        inject(down,MotionEvent.ACTION_DOWN,x,y);
+        SystemClock.sleep(350);
+        inject(down,MotionEvent.ACTION_CANCEL,x,y);
+        expectQuiet("cancelled cursor hold",seed,hint);
+    }
+
+    private void testSpaceLanguage() throws IOException {
+        resetAndFocus(app.normal);
+        if("EN".contentEquals(findNode("RU","EN").getText())) tap("EN");
+        String seed="abcdefghi";
+        setText(seed);
+        testCursorHint(seed);
+        runOnMainSync(()->field.setSelection(4));
+        dragSpace(-48,0,0,MotionEvent.ACTION_UP);
+        findLetterKey("q");
+        int[] cursor={-1};
+        runOnMainSync(()->cursor[0]=field.getSelectionStart());
+        if(cursor[0]!=4) throw new AssertionError("Left swipe moved the cursor to "+cursor[0]);
+        dragSpace(48,0,0,MotionEvent.ACTION_UP);
+        findLetterKey("й");
+        dragSpace(-48,0,0,MotionEvent.ACTION_CANCEL);
+        find("RU");
+        dragSpace(16,0,0,MotionEvent.ACTION_UP);
+        find("RU");
+        dragSpace(48,-56,0,MotionEvent.ACTION_UP);
+        expectQuiet("space gestures",seed,"EN");
+        runOnMainSync(()->cursor[0]=field.getSelectionStart());
+        if(cursor[0]!=4) throw new AssertionError("Space swipe moved the cursor to "+cursor[0]);
+        setText(seed);
+        touchKey("Пробел"); expect(seed+" ");
+        touchKey("Пробел"); expect(seed+". ");
+
+        String[] labels={"Смена языка свайпом по пробелу","Swipe on the space bar to switch languages"};
+        try {
+            setSetupSwitch(false,labels);
+            resetAndFocus(app.normal);
+            setText(seed);
+            dragSpace(-48,0,0,MotionEvent.ACTION_UP);
+            expectQuiet("disabled space swipe",seed,"EN");
+            runOnMainSync(()->cursor[0]=field.getSelectionStart());
+            if(cursor[0]<0 || cursor[0]>=seed.length()) throw new AssertionError("Disabled switch should restore immediate cursor drag");
+            tap("RU"); findLetterKey("q"); tap("EN");
+        } finally {
+            setSetupSwitch(true,labels);
+        }
+        resetAndFocus(app.normal);
+        tap("123");
+        dragSpace(48,0,0,MotionEvent.ACTION_UP);
+        findLetterKey("q");
+        expectQuiet("swipe from symbols","");
+        tap("EN");
+    }
+
+    private void testFilters() {
+        try {
+            setSetupSwitch(true,"Автокоррекция","Autocorrect");
+            resetAndFocus(app.normal);
+            if("EN".contentEquals(findNode("RU","EN").getText())) tap("EN");
+            SystemClock.sleep(1000);
+            touchWord("мы"); touchKey("Пробел");
+            for(int limit:new int[]{5,6}) {
+                clear();
+                runOnMainSync(()->field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(limit)}));
+                touchWord("чтото"); expect("чтото"); touchKey("Пробел");
+                expectQuiet("length "+limit,limit==5 ? "чтото" : "чтото ","Отменить автокоррекцию: ");
+            }
+            clear();
+            InputFilter noSpaces=(src,start,end,dest,lo,hi)->
+                src.subSequence(start,end).toString().contains(" ") ? "" : null;
+            runOnMainSync(()->field.setFilters(new InputFilter[]{noSpaces}));
+            touchWord("чтото"); touchKey("Пробел");
+            expectQuiet("space rejected","чтото","Отменить автокоррекцию: ");
+            runOnMainSync(()->field.setFilters(new InputFilter[0]));
+            setText("мы ");
+            touchWord("чтото"); touchKey("Пробел"); expect("мы что-то ");
+            setText("мы  тут");
+            runOnMainSync(()->field.setSelection(3));
+            SystemClock.sleep(200);
+            touchWord("чтото"); touchKey(".");
+            expect("мы что-то. тут");
+            touchKey("Удалить");
+            expect("мы чтото тут");
+        } finally {
+            if(field!=null) runOnMainSync(()->field.setFilters(new InputFilter[0]));
+            setSetupSwitch(false,"Автокоррекция","Autocorrect");
+        }
     }
     private void testHolds() {
         if ("EN".contentEquals(findNode("RU","EN").getText())) tap("EN");
@@ -225,14 +450,18 @@ public final class ImeFlowTest extends Instrumentation {
         inject(down,MotionEvent.ACTION_MOVE,x,y);
         if(screenshotName!=null) {
             SystemClock.sleep(120);
-            android.graphics.Bitmap screenshot=ui.takeScreenshot();
-            if(screenshot==null) throw new AssertionError("No symbol popup screenshot");
-            try(FileOutputStream file=new FileOutputStream(new File(app.getExternalFilesDir(null),screenshotName))) {
-                if(!screenshot.compress(android.graphics.Bitmap.CompressFormat.PNG,100,file))
-                    throw new IOException("Could not save "+screenshotName);
-            } finally { screenshot.recycle(); }
+            saveScreenshot(screenshotName);
         }
         inject(down,endAction,x,y);
+    }
+
+    private void saveScreenshot(String name) throws IOException {
+        android.graphics.Bitmap screenshot=ui.takeScreenshot();
+        if(screenshot==null) throw new AssertionError("No screenshot for "+name);
+        try(FileOutputStream file=new FileOutputStream(new File(app.getExternalFilesDir(null),name))) {
+            if(!screenshot.compress(android.graphics.Bitmap.CompressFormat.PNG,100,file))
+                throw new IOException("Could not save "+name);
+        } finally { screenshot.recycle(); }
     }
 
     private void testSymbolPages() throws IOException {
@@ -330,7 +559,8 @@ public final class ImeFlowTest extends Instrumentation {
         expect("нек ");
     }
     private void testComma() {
-        focus(app.normal);
+        // Let the IME connect before seeding the field and changing its selection.
+        resetAndFocus(app.normal);
         setText("слово");
         tap(","); expect("слово, ");
         tap("Пробел"); expect("слово, ");

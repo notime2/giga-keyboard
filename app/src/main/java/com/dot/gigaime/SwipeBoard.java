@@ -1,5 +1,6 @@
 package com.dot.gigaime;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
@@ -28,6 +29,7 @@ final class SwipeBoard extends LinearLayout {
         void onSwipe(List<SwipeDecoder.Point> trace, Map<Character, SwipeDecoder.Point> keyCenters);
         void onKeyboardLayout(Map<Character, SwipeDecoder.Point> keyCenters);
         void onHoldChoice(String text);
+        void onOverlappingTap(char key);
         void onOpenSettings();
     }
 
@@ -89,6 +91,7 @@ final class SwipeBoard extends LinearLayout {
     private final GlideMotion motion;
     private final int slopPx;
     private boolean captured, swiping, enabled = true;
+    private final ArrayList<PendingTap> overlapping = new ArrayList<>(2);
     private int pointer;
     private float lastX, lastY;
     private float lastDownX, lastDownY;
@@ -109,6 +112,12 @@ final class SwipeBoard extends LinearLayout {
     private final Paint popupFill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint popupText = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint popupIcon = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint cursorText = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF cursorBadge = new RectF();
+    private View cursorKey;
+    private CharSequence spaceDescription;
+    private String cursorLabel;
+    private long cursorShownAt;
     private ThemePalette theme;
 
     SwipeBoard(Context context, ThemePalette theme, Listener listener, HeldKeys.Action heldAction) {
@@ -121,6 +130,9 @@ final class SwipeBoard extends LinearLayout {
         slopPx = ViewConfiguration.get(context).getScaledTouchSlop();
         motion = new GlideMotion(Math.max(slopPx, 8 * density));
         popupText.setTextAlign(Paint.Align.CENTER);
+        cursorText.setTextAlign(Paint.Align.CENTER);
+        cursorText.setTextSize(15*density);
+        cursorText.setFakeBoldText(true);
         trail.setColor(theme.kbSwipeTrail); trail.setStrokeWidth(4*density);
         trail.setStyle(Paint.Style.STROKE); trail.setStrokeCap(Paint.Cap.ROUND);
         trail.setStrokeJoin(Paint.Join.ROUND);
@@ -145,11 +157,17 @@ final class SwipeBoard extends LinearLayout {
         cancelHold();
     }
     void holdDelete(View key) { held.deleteKey(key); }
-    void holdSpace(View key) { spaceKey = key; held.spaceKey(key); }
+    void holdSpace(View key, View languageKey) { spaceKey = key; held.spaceKey(key, languageKey); }
     void holdSymbols(View key) { held.quickKey(key); }
     void holdSettings(View key) { settingsKey = key; }
     void quickSymbol(View key,String symbol) { held.symbolKey(key,symbol); }
-    void cancelHeld() { spaceTouchActive = false; hasLastSpaceTap = false; held.cancel(); cancelHold(); }
+    void cancelHeld() {
+        overlapping.clear();
+        spaceTouchActive = false;
+        hasLastSpaceTap = false;
+        held.cancel();
+        cancelHold();
+    }
     void addLetter(char c, View key) { addLetter(c, -1, key); }
     void addLetter(char c, int row, View key) {
         letters.put(c, key);
@@ -357,10 +375,21 @@ final class SwipeBoard extends LinearLayout {
             hasLastTap = false;
             return;
         }
-        lastTapX = e.getX(index) + rawOffsetX(e);
-        lastTapY = e.getY(index) + rawOffsetY(e);
-        hasLastTap = true;
-        lastTapAt = SystemClock.uptimeMillis();
+        rememberTap(false, e.getX(index) + rawOffsetX(e), e.getY(index) + rawOffsetY(e));
+    }
+
+    private void rememberTap(boolean space, float x, float y) {
+        if (space) {
+            lastSpaceTapX = x;
+            lastSpaceTapY = y;
+            lastSpaceTapAt = SystemClock.uptimeMillis();
+            hasLastSpaceTap = true;
+        } else {
+            lastTapX = x;
+            lastTapY = y;
+            lastTapAt = SystemClock.uptimeMillis();
+            hasLastTap = true;
+        }
     }
     private char keyAt(float x,float y) {
         float nearest=Float.POSITIVE_INFINITY;
@@ -493,8 +522,87 @@ final class SwipeBoard extends LinearLayout {
         if(action==MotionEvent.ACTION_CANCEL || action==MotionEvent.ACTION_POINTER_DOWN) { cancelHold(); return true; }
         return true;
     }
+    // Keep the key identity across a shift redraw. Resolve its case when the tap is committed.
+    private static final class PendingTap {
+        final int pointer;
+        final char key;
+        final Rect bounds;
+        boolean released, cancelled;
+        float x, y;
+
+        PendingTap(int pointer, char key, Rect bounds) {
+            this.pointer = pointer;
+            this.key = key;
+            this.bounds = bounds;
+        }
+    }
+
+    private PendingTap tapAt(int id, float x, float y) {
+        char ch = keyAt(x, y);
+        View view = ch == 0 ? spaceKey : letters.get(ch);
+        if (view == null) return null;
+        Rect r = bounds(view);
+        if (!r.contains((int)x, (int)y)) return null;
+        r.inset(-slopPx, -slopPx);
+        return new PendingTap(id, ch == 0 ? ' ' : ch, r);
+    }
+
+    private boolean handleOverlap(MotionEvent e) {
+        int action = e.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) overlapping.clear();
+        if (overlapping.isEmpty() && (action != MotionEvent.ACTION_POINTER_DOWN
+                || e.getPointerCount() != 2 || holding || captured || letters.isEmpty())) return false;
+        if (action == MotionEvent.ACTION_CANCEL) {
+            overlapping.clear();
+            return true;
+        }
+        float dx = rawOffsetX(e), dy = rawOffsetY(e);
+        int index = e.getActionIndex();
+        if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            PendingTap next = tapAt(e.getPointerId(index), e.getX(index)+dx, e.getY(index)+dy);
+            if (overlapping.isEmpty()) {
+                PendingTap first = tapAt(e.getPointerId(1-index), lastDownX, lastDownY);
+                if (first == null || next == null) return false;
+                if (first.key == ' ') {
+                    if (!held.canTapSpace()) return false;
+                    held.cancel();
+                    spaceTouchActive = false;
+                } else {
+                    cancelChild(e);
+                    cancelHold();
+                    cancelTrace();
+                }
+                overlapping.add(first);
+            }
+            if (next != null) overlapping.add(next);
+        }
+        for (PendingTap tap : overlapping) {
+            if (tap.released) continue;
+            int i = e.findPointerIndex(tap.pointer);
+            if (i < 0) continue;
+            tap.x = e.getX(i)+dx;
+            tap.y = e.getY(i)+dy;
+            if (!tap.bounds.contains((int)tap.x, (int)tap.y)) tap.cancelled = true;
+            if (i == index && (action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_UP)) {
+                tap.released = true;
+                if ((e.getFlags() & MotionEvent.FLAG_CANCELED) != 0) tap.cancelled = true;
+            }
+        }
+        // Fingers can lift in the opposite order. Never commit the later tap first.
+        while (!overlapping.isEmpty() && overlapping.get(0).released) {
+            PendingTap tap = overlapping.remove(0);
+            if (tap.cancelled) continue;
+            rememberTap(tap.key == ' ', tap.x, tap.y);
+            listener.onOverlappingTap(tap.key);
+            hasLastTap = hasLastSpaceTap = false;
+        }
+        if (action == MotionEvent.ACTION_UP) overlapping.clear();
+        return true;
+    }
+
     @Override public boolean dispatchTouchEvent(MotionEvent e) {
         int action=e.getActionMasked();
+        if (handleOverlap(e)) return true;
         if (action == MotionEvent.ACTION_DOWN) {
             lastDownX = e.getX() + rawOffsetX(e);
             lastDownY = e.getY() + rawOffsetY(e);
@@ -506,10 +614,7 @@ final class SwipeBoard extends LinearLayout {
             if (action == MotionEvent.ACTION_UP) {
                 if ((e.getFlags() & MotionEvent.FLAG_CANCELED) == 0) {
                     int idx = e.getActionIndex();
-                    lastSpaceTapX = e.getX(idx) + rawOffsetX(e);
-                    lastSpaceTapY = e.getY(idx) + rawOffsetY(e);
-                    hasLastSpaceTap = true;
-                    lastSpaceTapAt = SystemClock.uptimeMillis();
+                    rememberTap(true, e.getX(idx) + rawOffsetX(e), e.getY(idx) + rawOffsetY(e));
                 } else {
                     hasLastSpaceTap = false;
                 }
@@ -634,16 +739,55 @@ final class SwipeBoard extends LinearLayout {
     }
 
     @Override protected void onDetachedFromWindow() {
-        spaceTouchActive = false;
+        cancelHeld();
         hasLastTap = false;
-        hasLastSpaceTap = false;
-        held.cancel();
-        cancelHold();
         super.onDetachedFromWindow();
+    }
+
+    void showCursorHint(View key) {
+        if(cursorKey!=null) return;
+        cursorKey=key;
+        spaceDescription=key.getContentDescription();
+        String label=getResources().getString(R.string.cursor_control);
+        key.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
+        key.setContentDescription(label);
+        // Keep the label above the thumb, without replacing suggestions or resizing the rows.
+        cursorLabel="←   "+label+"   →";
+        Rect r=bounds(key);
+        float cx=r.exactCenterX(), half=cursorText.measureText(cursorLabel)/2+14*density;
+        float bottom=r.top-9*density;
+        cursorBadge.set(cx-half,bottom-34*density,cx+half,bottom);
+        cursorShownAt=SystemClock.uptimeMillis();
+        invalidate();
+    }
+
+    void hideCursorHint() {
+        if(cursorKey==null) return;
+        cursorKey.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_NONE);
+        cursorKey.setContentDescription(spaceDescription);
+        cursorKey=null;
+        invalidate();
+    }
+
+    private void drawCursorHint(Canvas canvas) {
+        float t=ValueAnimator.areAnimatorsEnabled()
+            ? Math.min(1f,(SystemClock.uptimeMillis()-cursorShownAt)/120f) : 1f;
+        int save=canvas.save();
+        canvas.translate(0,6*density*(1-t)*(1-t));
+        float radius=cursorBadge.height()/2;
+        popupFill.setStyle(Paint.Style.FILL);
+        popupFill.setColor(theme.kbAccent);
+        canvas.drawRoundRect(cursorBadge,radius,radius,popupFill);
+        cursorText.setColor(theme.kbOnAccent);
+        float baseline=cursorBadge.centerY()-(cursorText.ascent()+cursorText.descent())/2;
+        canvas.drawText(cursorLabel,cursorBadge.centerX(),baseline,cursorText);
+        canvas.restoreToCount(save);
+        if(t<1f) postInvalidateOnAnimation();
     }
 
     @Override protected void dispatchDraw(Canvas canvas) {
         super.dispatchDraw(canvas);
+        if(cursorKey!=null) drawCursorHint(canvas);
         if (swiping) canvas.drawPath(path, trail);
         if (!holding || (!holdSettings && holdOpts == null)) return;
         float radius=8*density;

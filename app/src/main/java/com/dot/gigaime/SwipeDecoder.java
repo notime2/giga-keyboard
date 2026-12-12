@@ -13,6 +13,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.PriorityQueue;
 import java.util.Set;
+import java.util.function.ObjIntConsumer;
 
 final class SwipeDecoder {
     static final class Point {
@@ -42,6 +43,7 @@ final class SwipeDecoder {
 
     private static final int STEPS = 20;
     private static final float MAX_PRIMARY_SCORE = .95f;
+    private static final float ANCHOR_WEIGHT = .39f;
     private static final float RU_EXTRA_FREQUENCY_WEIGHT = 3f;
     private static final float CONTEXT_LM_SCALE = 0.035f;
     private static final double CONTEXT_GAIN_MIN = -1.0;
@@ -127,6 +129,8 @@ final class SwipeDecoder {
                 float[] keyX = geom.keyX, keyY = geom.keyY;
                 for (int i = 0; i < wlen; i++) {
                     char c = word.charAt(i);
+                    // A Russian hyphen belongs to the spelling, not to the path on the letter keys.
+                    if (geom.russian && c == '-' && internalHyphen(word, i, wlen)) continue;
                     int k = c < charToKey.length ? charToKey[c] : -1;
                     if (k < 0) return false;
                     if (m == 0) {
@@ -308,24 +312,7 @@ final class SwipeDecoder {
 
     static List<Entry> read(Reader source, boolean russian, int limit) throws IOException {
         List<Entry> entries = new ArrayList<>();
-        try (BufferedReader br = new BufferedReader(source, 32768)) {
-            String line;
-            while ((line = br.readLine()) != null && entries.size() < limit) {
-                int split = line.lastIndexOf(' ');
-                if (split < 2 || split > WordLexicon.MAX) continue;
-                String word = line.substring(0, split).toLowerCase(Locale.ROOT);
-                boolean valid = true;
-                for (int i = 0; i < word.length(); i++) {
-                    char c = word.charAt(i);
-                    if (!(russian ? ((c >= 'а' && c <= 'я') || c == 'ё') : (c >= 'a' && c <= 'z'))) {
-                        valid = false; break;
-                    }
-                }
-                if (!valid) continue;
-                int count = parsePositiveInt(line, split + 1);
-                if (count > 0) entries.add(new Entry(word, count));
-            }
-        }
+        readInto(source, russian, limit, false, (word, count) -> entries.add(new Entry(word, count)));
         return entries;
     }
 
@@ -335,20 +322,10 @@ final class SwipeDecoder {
 
     static List<Entry> merged(Reader conversations, Reader general, Reader modern, boolean russian) throws IOException {
         Map<String, Entry> result = new LinkedHashMap<>();
-        for (Entry e : read(conversations, russian, 32000)) {
-            Entry prev = result.get(e.word);
-            if (prev == null || e.count > prev.count) result.put(e.word, e);
-        }
-        for (Entry e : read(general, russian, WordLexicon.CAP)) {
-            Entry prev = result.get(e.word);
-            if (prev == null || e.count > prev.count) result.put(e.word, e);
-        }
-        if (modern != null) {
-            for (Entry e : read(modern, russian, WordLexicon.CAP)) {
-                Entry prev = result.get(e.word);
-                if (prev == null || e.count > prev.count) result.put(e.word, e);
-            }
-        }
+        mergeInto(conversations, general, modern, russian, (word, count) -> {
+            Entry prev = result.get(word);
+            if (prev == null || count > prev.count) result.put(word, new Entry(word, count));
+        });
         return new ArrayList<>(result.values());
     }
 
@@ -358,24 +335,52 @@ final class SwipeDecoder {
 
     static WordTable mergedTable(Reader conversations, Reader general, Reader modern, boolean russian) throws IOException {
         WordTable.Builder out = new WordTable.Builder(131072);
-        readInto(conversations, russian, 32000, out);
-        readInto(general, russian, WordLexicon.CAP, out);
-        if (modern != null) readInto(modern, russian, WordLexicon.CAP, out);
+        mergeInto(conversations, general, modern, russian, out::putMax);
         return out.build();
     }
 
-    private static void readInto(Reader source, boolean russian, int limit, WordTable.Builder out) throws IOException {
+    private static void mergeInto(Reader conversations, Reader general, Reader modern,
+                                  boolean russian, ObjIntConsumer<String> out) throws IOException {
+        // Keep the existing 32k plain words. Some compounds (e.g. зачем-то) occur later in ru.txt.
+        readInto(conversations, russian, 32000, russian, out);
+        readInto(general, russian, WordLexicon.CAP, false, out);
+        if (modern != null) readInto(modern, russian, WordLexicon.CAP, false, out);
+    }
+
+    private static boolean internalHyphen(String word, int i, int length) {
+        return i > 0 && i + 1 < length && word.charAt(i - 1) != '-';
+    }
+
+    private static boolean subtitleArtifact(String word) {
+        // Stutters and stretched vowels such as ч-что and да-а have the same path as ordinary words.
+        if (word.charAt(word.length() - 2) == '-'
+                || (word.charAt(1) == '-' && word.charAt(0) == word.charAt(2))) return true;
+        switch (word) {
+            case "как-будто": case "потому-что": case "что-ли": case "что-бы": case "как-бы":
+            case "конце-концов": case "всего-лишь": case "по-крайней": case "все-равно":
+            case "друг-друга": case "только-что": case "по-поводу": case "по-правде":
+            case "вобще-то": case "ообще-то": case "кое-то": case "то-нибудь":
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static void readInto(Reader source, boolean russian, int limit, boolean extraCompounds,
+                                 ObjIntConsumer<String> out) throws IOException {
         int accepted = 0;
         try (BufferedReader br = new BufferedReader(source, 32768)) {
             String line;
-            while ((line = br.readLine()) != null && accepted < limit) {
+            while ((accepted < limit || extraCompounds) && (line = br.readLine()) != null) {
+                if (accepted >= limit && line.indexOf('-') < 0) continue;
                 int split = line.lastIndexOf(' ');
                 if (split < 2 || split > WordLexicon.MAX) continue;
-                boolean upper = false, valid = true;
+                boolean upper = false, valid = true, compound = false;
                 for (int i = 0; i < split; i++) {
                     char c = line.charAt(i);
                     if (russian ? ((c >= 'а' && c <= 'я') || c == 'ё') : (c >= 'a' && c <= 'z')) continue;
                     if (russian ? ((c >= 'А' && c <= 'Я') || c == 'Ё') : (c >= 'A' && c <= 'Z')) { upper = true; continue; }
+                    if (russian && c == '-' && internalHyphen(line, i, split)) { compound = true; continue; }
                     valid = false; break;
                 }
                 if (!valid) continue;
@@ -383,8 +388,9 @@ final class SwipeDecoder {
                 if (count <= 0) continue;
                 String word = line.substring(0, split);
                 if (upper) word = word.toLowerCase(Locale.ROOT);
-                out.putMax(word, count);
-                accepted++;
+                if (compound && extraCompounds && subtitleArtifact(word)) continue;
+                out.accept(word, count);
+                if (!compound || !extraCompounds) accepted++;
             }
         }
     }
@@ -497,6 +503,7 @@ final class SwipeDecoder {
                 }
             }
             float total = m.anchor + m.lengthPenalty + .36f * straightMean + .64f * warped - m.frequency + contextAdj;
+            if (geom.russian && !isCustom) total += repeatJoinCost(word, trace);
             int duplicate = -1;
             for (int i = 0; i < maxSlots; i++) {
                 if (word.equals(words[i])) { duplicate = i; break; }
@@ -529,6 +536,26 @@ final class SwipeDecoder {
             runnerDeltas[i] = Math.max(0f, scores[i + 1] - scores[0]);
         }
         return new Result(stripWords, runnerUps, runnerDeltas);
+    }
+
+    // Extra path length from jitter on "что" can resemble "что-то". For a repeated ending,
+    // check that the trace visited the keys on either side of the hyphen in order (о then т).
+    private float repeatJoinCost(String word, List<Point> trace) {
+        int join = word.lastIndexOf('-');
+        if (join < 0) return 0;
+        int tail = word.length() - join - 1;
+        if (tail > join || !word.regionMatches(join - tail, word, join + 1, tail)) return 0;
+        int left = geom.charToKey[word.charAt(join - 1)];
+        int right = geom.charToKey[word.charAt(join + 1)];
+        float nearestLeft = Float.POSITIVE_INFINITY, best = Float.POSITIVE_INFINITY;
+        for (Point p : trace) {
+            float dx = p.x - geom.keyX[right], dy = p.y - geom.keyY[right];
+            best = Math.min(best, nearestLeft + dx * dx + dy * dy);
+            dx = p.x - geom.keyX[left];
+            dy = p.y - geom.keyY[left];
+            nearestLeft = Math.min(nearestLeft, dx * dx + dy * dy);
+        }
+        return ANCHOR_WEIGHT * best;
     }
 
     private static float frequencyBonus(int count) {
@@ -578,7 +605,7 @@ final class SwipeDecoder {
                 int ek = validEnds[ei];
                 int idx = bucketHead[rowBase + ek];
                 if (idx < 0) continue;
-                float anchor = .39f * (a + endSq[ek]);
+                float anchor = ANCHOR_WEIGHT * (a + endSq[ek]);
                 for (; idx >= 0; idx = nextInBucket[idx]) {
                     float tlen = pathLen[idx];
                     float ratio = Math.abs(tracedLength - tlen) / Math.max(1.0f, tlen);
