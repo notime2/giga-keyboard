@@ -111,6 +111,28 @@ public final class TypingSmoke {
                 Files.newBufferedReader(general, StandardCharsets.UTF_8),
                 Files.isRegularFile(modern) ? Files.newBufferedReader(modern, StandardCharsets.UTF_8) : null, ru);
             require(mergedList.size() == table.size(), "merged() and mergedTable() counts match");
+            if (ru) {
+                for (String word : new String[]{"что-то", "почему-то", "кто-то", "где-то", "как-то",
+                        "какой-то", "когда-то", "зачем-то", "что-нибудь", "кто-нибудь", "что-либо",
+                        "кое-что", "кое-как", "из-за", "по-русски", "чуть-чуть"}) {
+                    for (boolean noisy : new boolean[]{false,true}) {
+                        String path = word.replace("-", "");
+                        String[] ranked = decoder.rank(trace(path, keys, noisy));
+                        require(ranked.length > 0 && word.equals(ranked[0]),
+                            "swiping " + path + " should give " + word + ", got " + Arrays.toString(ranked));
+                    }
+                }
+                require(table.weightOf("что-то") > 0 && !table.contains("чтото"), "keep the spelling, not a joined alias");
+                for (String artifact : new String[]{"ч-что", "да-а", "потому-что", "как-будто", "что-бы"}) {
+                    require(!table.contains(artifact), "subtitle artifact in swipe dictionary: "+artifact);
+                }
+                require(mergedList.stream().anyMatch(e -> e.word.equals("почему-то") && e.count==table.weightOf(e.word)),
+                    "both loaders keep the original frequency");
+                for (String word : new String[]{"что","почему","кто","когда","чтобы","зато","никто"}) {
+                    require(word.equals(decoder.decode(trace(word,keys,false))),"plain swipe changed: "+word);
+                }
+                System.out.println("RU hyphenated swipes: 32 clean/jittered paths and plain-word controls passed");
+            }
             String[] cases = ru
                 ? new String[]{"привет","почему","спасибо","клавиатура","работает","программирование",
                     "нейросеть","телеграм","промпт","кэшбэк","деплой","созвон","голосовуха","удаленка","вайлдберриз"}
@@ -155,6 +177,16 @@ public final class TypingSmoke {
             System.out.println((ru ? "RU" : "EN") + ": " + cases.length*2 + " clean/jittered gesture tests passed");
         }
         require(ModelSpec.MAX_SECONDS==60 && ModelSpec.RATE*ModelSpec.MAX_SECONDS==960000,"60 s at 16kHz");
+        String compounds = "ЧТО-ТО 8\nчто-то 3\n-то 9\nчто- 9\nчто--то 9\nчто-то! 9\nчто-тo 9\n";
+        WordTable joined=SwipeDecoder.mergedTable(new StringReader(compounds),new StringReader(""),true);
+        require(joined.size()==1 && joined.weightOf("что-то")==8, "RU internal hyphen, casing and maximum weight");
+        require(SwipeDecoder.read(new StringReader("что-то 8\nчто-нибудь 9\n"),true,1).size()==1, "read limit");
+        require(SwipeDecoder.read(new StringReader("re-enter 8\n"),false,5).isEmpty(), "English filtering is unchanged");
+        String limited = "что-то 3\n" + "слово 8\n".repeat(31999) + "граница 4\nлишнее 1\nзачем-то 2\n";
+        WordTable limitedTable=SwipeDecoder.mergedTable(new StringReader(limited),new StringReader(""),true);
+        require(limitedTable.contains("граница") && !limitedTable.contains("лишнее") && limitedTable.contains("зачем-то"),
+            "compounds do not displace any of the first 32,000 plain conversation words");
+        require(WordLexicon.normalize("что-то",true)==null, "personal dictionary format stays letters only");
         require("Фдя".equals(WordLexicon.typedWord("я Фдя",true)),"Russian manual word");
         require("apple".equals(WordLexicon.normalize("Apple",false)),"English case normalization");
         require(WordLexicon.typedWord("1apple",false)==null,"words must not start in a numeric token");
@@ -205,6 +237,17 @@ public final class TypingSmoke {
         require(g.up(2100) == MicGesture.Act.STOP, "tap release stops recording");
         require(g.down(3000, MicGesture.State.DECODING) == MicGesture.Act.NONE, "decoding ignores down");
         require(g.up(3100) == MicGesture.Act.NONE, "decoding ignores up");
+        require(g.down(4000, MicGesture.State.IDLE) == MicGesture.Act.START, "start cancelled press");
+        require(g.cancel() == MicGesture.Act.DISCARD, "cancel discards a new recording");
+        require(g.up(4800) == MicGesture.Act.NONE, "release after cancellation must not decode");
+        require(g.cancel() == MicGesture.Act.NONE, "duplicate cancellation");
+        require(g.down(5000, MicGesture.State.RECORDING) == MicGesture.Act.NONE, "arm second press");
+        require(g.cancel() == MicGesture.Act.NONE, "cancelled second press leaves hands-free running");
+        require(g.up(5100) == MicGesture.Act.NONE, "cancel clears pending stop");
+        require(g.down(6000, MicGesture.State.DECODING) == MicGesture.Act.NONE
+            && g.cancel() == MicGesture.Act.NONE, "cancel ignores an earlier decode");
+        require(g.down(7000, MicGesture.State.IDLE) == MicGesture.Act.START
+            && g.up(7000 + MicGesture.HOLD_MS) == MicGesture.Act.STOP, "hold after cancel");
         System.out.println("Mic gesture and word-delete rules passed");
         require(Arrays.equals(LetterSymbols.options('е', true, false, true), new String[]{"ё","5"}), "е RU no number row");
         require(Arrays.equals(LetterSymbols.options('е', true, true, true), new String[]{"ё","["}), "е RU with number row");
@@ -540,6 +583,10 @@ public final class TypingSmoke {
         SwipeDecoder.Result swRes = sw.rankWithContext(
             trace("привет", geometry(true), false), WordTable.EMPTY, WordTable.EMPTY, ru, ruTri, -1, -1);
         require(swRes.stripWords.length > 0 && "привет".equals(swRes.stripWords[0]), "contextual swipe matches привет");
+        SwipeDecoder.Result compound = sw.rankWithContext(trace("почемуто", geometry(true),false),
+            WordTable.EMPTY, WordTable.EMPTY, ru, ruTri, -1, ru.indexOf("что-то"));
+        require(compound.stripWords.length>0 && "почему-то".equals(compound.stripWords[0]),
+            "context after что-то keeps the hyphen in почему-то");
         SwipeDecoder.Result swVvod = sw.rankWithContext(
             trace("ввод", geometry(true), false), WordTable.EMPTY, WordTable.EMPTY, ru, ruTri, -1, -1);
         require(swVvod.stripWords.length > 0 && "ввод".equals(swVvod.stripWords[0]),

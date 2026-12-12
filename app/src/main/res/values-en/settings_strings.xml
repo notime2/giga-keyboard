@@ -12,6 +12,9 @@
 
     <string name="settings_swipe">Swipe typing and practice</string>
     <string name="settings_swipe_enable">Swipe typing</string>
+    <string name="settings_space_swipe_language">Swipe on the space bar to switch languages</string>
+    <string name="settings_space_swipe_language_hint">Swipe left or right to switch languages. To move the cursor, hold the space bar until the arrows appear. When this setting is off, sliding moves the cursor immediately.</string>
+    <string name="cursor_control">Cursor</string>
     <string name="settings_next_word">Next-word suggestions</string>
     <string name="settings_autocorrect">Autocorrect</string>
     <string name="settings_autocorrect_hint">Fixes typos offline for Russian and English using tap coordinates and context. Undo with one tap.</string>
@@ -79,7 +82,7 @@
     <string name="settings_guide_voice">Dictation</string>
     <string name="settings_guide_voice_body">Tap the microphone to the right of the space bar, speak, then tap it again. Or hold the microphone while speaking. You can record for up to %1$d seconds at a time. Tap ✕ above the keys to cancel. Dictated text is never sent automatically.</string>
     <string name="settings_guide_letters">Letters and capitalization</string>
-    <string name="settings_guide_letters_body">Tap RU/EN to switch layouts. Hold е to type ё. Double-tap Space to insert a period. Double-tap Shift to turn Caps Lock on or off. Hold ⌫ to delete characters or words, depending on your settings. Slide along the space bar to move the cursor. Hold , to open settings.</string>
+    <string name="settings_guide_letters_body">Tap RU/EN or swipe left or right on the space bar to switch languages. You can turn this gesture off in settings. Hold the space bar, then slide to move the cursor. Hold е to type ё. Double-tap Space to insert a period. Double-tap Shift to turn Caps Lock on or off. Hold ⌫ to delete characters or words, depending on your settings. Hold the comma key to open settings.</string>
     <string name="settings_guide_symbols">Symbols</string>
     <string name="settings_guide_symbols_body">Hold 123, slide to a symbol, then lift your finger. On the 123 layout, tap =\\&lt; to open the second page of symbols.</string>
     <string name="settings_guide_privacy">Privacy</string>

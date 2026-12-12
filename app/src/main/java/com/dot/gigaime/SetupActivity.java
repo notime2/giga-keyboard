@@ -547,6 +547,9 @@ public final class SetupActivity extends Activity {
         heading(card, getString(R.string.settings_swipe), 0);
         toggle(card, getString(R.string.settings_swipe_enable), SwipePrefs.enabled(this),
             (v, checked) -> SwipePrefs.enabled(this, checked));
+        toggle(card, getString(R.string.settings_space_swipe_language), SwipePrefs.spaceSwipeLanguage(this),
+            (v, checked) -> SwipePrefs.spaceSwipeLanguage(this, checked));
+        text(card, getString(R.string.settings_space_swipe_language_hint), 14, false, theme.muted, 4);
         toggle(card, getString(R.string.settings_next_word), SwipePrefs.nextWordSuggestions(this),
             (v, checked) -> SwipePrefs.nextWordSuggestions(this, checked));
         toggle(card, getString(R.string.settings_autocorrect), SwipePrefs.autocorrect(this), (v, checked) -> {

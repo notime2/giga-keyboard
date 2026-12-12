@@ -103,10 +103,9 @@ public final class GigaKeyboard extends InputMethodService {
     private static final class DictationUndo {
         final InputConnection connection;
         final EditorInfo editor;
-        final String inserted;
-        final int expectedEnd;
-        DictationUndo(InputConnection connection,EditorInfo editor,String inserted,int expectedEnd) {
-            this.connection=connection; this.editor=editor; this.inserted=inserted; this.expectedEnd=expectedEnd;
+        final EditorEdit.Insertion insertion;
+        DictationUndo(InputConnection connection, EditorInfo editor, EditorEdit.Insertion insertion) {
+            this.connection=connection; this.editor=editor; this.insertion=insertion;
         }
     }
     private static final class SwipeChoices {
@@ -122,7 +121,6 @@ public final class GigaKeyboard extends InputMethodService {
     private MicKey mic;
     private VoiceIndicator indicator;
     private TextView abortDictation;
-    private final MicGesture micGesture = new MicGesture();
     private final ExecutorService swipeWorker = Executors.newSingleThreadExecutor();
     private final AtomicReferenceArray<SwipeTemplate> swipeCache = new AtomicReferenceArray<>(2);
     private final String[] geometryRequested = new String[2]; // main thread
@@ -397,7 +395,7 @@ public final class GigaKeyboard extends InputMethodService {
         else if (lastAutocorrect != null) renderAutocorrectRevert(lastAutocorrect);
         else if (liveRetroUndo != null) renderRetroUndo(liveRetroUndo);
         else if (offer != null) renderOffer();
-        else if (undo != null) showUndo(undo.connection, undo.editor, undo.inserted, undo.expectedEnd);
+        else if (undo != null) showUndo(undo.connection, undo.editor, undo.insertion);
         else {
             clearStrip();
             requestStripRefresh();
@@ -486,6 +484,10 @@ public final class GigaKeyboard extends InputMethodService {
                 syncBoardGeometry();
             }
             @Override public void onHoldChoice(String text) { insertText(text, true); }
+            @Override public void onOverlappingTap(char key) {
+                if (key == ' ') space();
+                else insert(String.valueOf(shift ? Character.toUpperCase(key) : key));
+            }
             @Override public void onOpenSettings() { openSettings(); }
         }, new HeldKeys.Action() {
             @Override public boolean startHold() {
@@ -576,8 +578,10 @@ public final class GigaKeyboard extends InputMethodService {
             bottom, ",", "Запятая, удерживать для настроек", .8f, keyH, theme.kbKeyPrimary, theme.kbInk, 19 * keyTextScale, () -> insert(","));
         if(quickSymbols) letters.quickSymbol(comma,",");
         else letters.holdSettings(comma);
-        letters.holdSpace(button(bottom, "", "Пробел", 3.3f, keyH, theme.kbKeyPrimary, theme.kbInk, 14, this::space));
+        letters.holdSpace(button(bottom, "", "Пробел", 3.3f, keyH, theme.kbKeyPrimary, theme.kbInk, 14, this::space),
+            SwipePrefs.spaceSwipeLanguage(this) ? language : null);
         mic = key(new MicKey(this, theme), bottom, "", "Начать диктовку", 1.08f, keyH, theme.kbKeyPrimary, theme.kbInk, 14, this::toggleMic);
+        MicGesture micGesture = new MicGesture();
         mic.setOnTouchListener((v, event) -> {
             int a = event.getActionMasked();
             if (a == MotionEvent.ACTION_DOWN) {
@@ -587,7 +591,8 @@ public final class GigaKeyboard extends InputMethodService {
                 micAct(micGesture.down(event.getEventTime(), state));
             } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
                 v.setPressed(false);
-                micAct(micGesture.up(event.getEventTime()));
+                boolean cancelled = a == MotionEvent.ACTION_CANCEL || (event.getFlags() & MotionEvent.FLAG_CANCELED) != 0;
+                micAct(cancelled ? micGesture.cancel() : micGesture.up(event.getEventTime()));
             }
             return true;
         });
@@ -1243,22 +1248,20 @@ public final class GigaKeyboard extends InputMethodService {
             clearChoices();
             return;
         }
-        if (adaptiveTouchEnabled && currentTouchPlane != null) {
-            adaptiveLabels.onSuggestionPicked(currentTouchPlane, chosen, SystemClock.uptimeMillis());
-        }
         clearAutocorrectTransient(false);
         edited();
-        int beforePos = cursor;
-        String committedText = chosen + " ";
+        int end;
         c.beginBatchEdit();
         try {
-            if (c.deleteSurroundingText(ts.raw.length(), 0)) {
-                if (c.commitText(committedText, 1)) {
-                    autoSpaceTarget = c;
-                    expectedAutoSpaceCursor = beforePos < 0 ? -1 : beforePos - ts.raw.length() + committedText.length();
-                }
-            }
+            end = c.commitText(" ", 1) ? EditorEdit.replaceSuffix(c, ts.raw + " ", chosen + " ") : -1;
         } finally { c.endBatchEdit(); }
+        if (end >= 0) {
+            autoSpaceTarget = c;
+            expectedAutoSpaceCursor = end;
+            if (adaptiveTouchEnabled && currentTouchPlane != null) {
+                adaptiveLabels.onSuggestionPicked(currentTouchPlane, chosen, SystemClock.uptimeMillis());
+            }
+        } else clearAdaptiveInput();
         refreshCaps();
         flushAdaptiveStore();
     }
@@ -1291,18 +1294,19 @@ public final class GigaKeyboard extends InputMethodService {
             lastAutocorrect = null;
             return false;
         }
-        autocorrect.suppress(ac.typed, ac.replaced);
-        if (adaptiveTouchEnabled && currentTouchPlane != null) {
-            adaptiveLabels.onWordKeptLiteral(currentTouchPlane, ac.typed, SystemClock.uptimeMillis());
-        }
         lastAutocorrect = null;
         prevFinished = null;
         edited();
         String restored = keepEnding ? (ac.typed + ac.ending) : ac.typed;
         c.beginBatchEdit();
         try {
-            if (c.deleteSurroundingText(suffix.length(), 0)) c.commitText(restored, 1);
+            // The undo already handled this key. Never delete another character on failure.
+            if (EditorEdit.replaceSuffix(c, suffix, restored) < 0) return true;
         } finally { c.endBatchEdit(); }
+        autocorrect.suppress(ac.typed, ac.replaced);
+        if (adaptiveTouchEnabled && currentTouchPlane != null) {
+            adaptiveLabels.onWordKeptLiteral(currentTouchPlane, ac.typed, SystemClock.uptimeMillis());
+        }
         refreshCaps();
         offerWord(keepEnding && " ".equals(ac.ending));
         return true;
@@ -1337,14 +1341,14 @@ public final class GigaKeyboard extends InputMethodService {
             liveRetroUndo = null;
             return false;
         }
-        autocorrect.suppress(ru.unit.originalPrev, ru.unit.repairedPrev);
         liveRetroUndo = null;
         edited();
         String originalFull = RetroactiveRepair.buildRepairedText(ru.unit.originalPrev, ru.unit.sep1, ru.unit.curWord, ru.unit.sep2);
         c.beginBatchEdit();
         try {
-            if (c.deleteSurroundingText(repairedFull.length(), 0)) c.commitText(originalFull, 1);
+            if (EditorEdit.replaceSuffix(c, repairedFull, originalFull) < 0) return true;
         } finally { c.endBatchEdit(); }
+        autocorrect.suppress(ru.unit.originalPrev, ru.unit.repairedPrev);
         refreshCaps();
         return true;
     }
@@ -1397,6 +1401,7 @@ public final class GigaKeyboard extends InputMethodService {
         }
 
         boolean keepOffer = offer != null && offer.target == c && !offer.spaced;
+        int beforePos = tapBuffer.expectedEnd >= 0 ? tapBuffer.expectedEnd : cursor;
         tapBuffer.clear();
         tapSuggestions = null;
         ++editGeneration;
@@ -1406,32 +1411,26 @@ public final class GigaKeyboard extends InputMethodService {
         clearAutoSpace();
 
         long now = SystemClock.uptimeMillis();
-        int beforePos = cursor;
-        String committedWord = raw;
-        boolean didReplace = false;
+        String literal = merged != null ? prevTap.raw + " " + raw : raw;
+        String candidate = merged != null ? merged : replacement;
+        boolean didReplace = candidate != null && !candidate.equals(literal);
+        String committedWord = didReplace ? candidate : raw;
         int endAfter = -1;
 
         c.beginBatchEdit();
         try {
-            if (merged != null) {
-                int span = prevTap.raw.length() + 1 + raw.length();
-                if (c.deleteSurroundingText(span, 0) && c.commitText(merged + ending, 1)) {
-                    committedWord = merged;
-                    didReplace = true;
-                    if (beforePos >= 0) endAfter = beforePos - span + merged.length() + ending.length();
-                }
-            } else if (replacement != null && !replacement.equals(raw)) {
-                if (c.deleteSurroundingText(raw.length(), 0) && c.commitText(replacement + ending, 1)) {
-                    committedWord = replacement;
-                    didReplace = true;
-                    if (beforePos >= 0) endAfter = beforePos - raw.length() + replacement.length() + ending.length();
-                }
-            } else {
-                if (c.commitText(ending, 1)) {
-                    if (beforePos >= 0) endAfter = beforePos + ending.length();
-                }
+            // If the field rejects the delimiter, leave the original word alone.
+            if (c.commitText(ending, 1)) {
+                if (didReplace) endAfter = EditorEdit.replaceSuffix(c, literal + ending, candidate + ending);
+                else if (beforePos >= 0) endAfter = beforePos + ending.length();
             }
         } finally { c.endBatchEdit(); }
+        if (didReplace && endAfter < 0) {
+            clearAutocorrectTransient(true);
+            clearSpace();
+            refreshCaps();
+            return true;
+        }
 
         if (isSpace) {
             boolean allow = canTypeSmart(e) && unselected(c);
@@ -1497,8 +1496,7 @@ public final class GigaKeyboard extends InputMethodService {
         }
 
         if (didReplace) {
-            String origForUndo = merged != null ? (prevTap.raw + " " + raw) : raw;
-            lastAutocorrect = new LastAutocorrect(c, e, origForUndo, committedWord, ending, endAfter, ru);
+            lastAutocorrect = new LastAutocorrect(c, e, literal, committedWord, ending, endAfter, ru);
             renderAutocorrectRevert(lastAutocorrect);
         } else if (appliedRetro && liveRetroUndo != null) {
             renderRetroUndo(liveRetroUndo);
@@ -1539,19 +1537,18 @@ public final class GigaKeyboard extends InputMethodService {
         }
         String repairedFull = RetroactiveRepair.buildRepairedText(repairedPrev, prev.separator, curWord, sep2);
         c.beginBatchEdit();
-        boolean ok = false;
+        int newEnd;
         try {
-            if (c.deleteSurroundingText(span, 0)) ok = c.commitText(repairedFull, 1);
+            newEnd = EditorEdit.replaceSuffix(c, before.toString().substring(before.length() - span), repairedFull);
         } finally { c.endBatchEdit(); }
         prevFinished = null;
-        if (!ok) return false;
+        if (newEnd < 0) return false;
         if (adaptiveTouchEnabled) {
             adaptiveLabels.clear();
             adaptiveSwipeLabels.clear();
             expectAdaptiveEdit(repairedFull.length() - span);
         }
 
-        int newEnd = endAfterCur < 0 ? -1 : endAfterCur - span + repairedFull.length();
         RetroactiveRepair.UndoUnit unit = new RetroactiveRepair.UndoUnit(
             prev.original, repairedPrev, prev.separator, curWord, sep2, prev.selectionEpoch, ru);
         liveRetroUndo = new LiveRetroUndo(c, e, unit, endAfterCur, newEnd);
@@ -2333,21 +2330,16 @@ public final class GigaKeyboard extends InputMethodService {
         }
     }
     private boolean commitDictation(InputConnection c, String transcript) {
-        CharSequence selected = c.getSelectedText(0);
-        CharSequence before = c.getTextBeforeCursor(1, 0);
-        String prefix = (selected == null || selected.length() == 0) && before != null && before.length() > 0
-            && Character.isLetterOrDigit(before.charAt(before.length()-1))
-            && Character.isLetterOrDigit(transcript.charAt(0)) ? " " : "";
-        String inserted = prefix + transcript;
-        int end = cursor < 0 ? -1 : cursor + inserted.length();
-        if (!c.commitText(inserted, 1)) return false;
+        EditorInfo editor = getCurrentInputEditorInfo();
+        EditorEdit.Insertion inserted = EditorEdit.insertDictation(c, transcript);
+        if (inserted == null) return false;
         adaptiveSwipeLabels.clear();
-        showUndo(c, getCurrentInputEditorInfo(), inserted, end);
+        clearChoices();
+        if (inserted.end >= 0) showUndo(c, editor, inserted);
         return true;
     }
-    private void showUndo(InputConnection c, EditorInfo e, String inserted, int end) {
-        clearChoices();
-        undo = new DictationUndo(c, e, inserted, end);
+    private void showUndo(InputConnection c, EditorInfo e, EditorEdit.Insertion inserted) {
+        undo = new DictationUndo(c, e, inserted);
         if (candidateBar == null) return;
         clearStrip();
         strip=Strip.PRIORITY;
@@ -2359,11 +2351,11 @@ public final class GigaKeyboard extends InputMethodService {
         DictationUndo u = undo;
         if (u == null) return;
         InputConnection c = getCurrentInputConnection();
-        if (c != u.connection || getCurrentInputEditorInfo() != u.editor || !unselected(c)) return;
-        if (u.expectedEnd >= 0 && cursor != u.expectedEnd) return;
-        if (!u.inserted.contentEquals(nonNull(c.getTextBeforeCursor(u.inserted.length(), 0)))) return;
+        if (c != u.connection || getCurrentInputEditorInfo() != u.editor) return;
         c.beginBatchEdit();
-        try { c.deleteSurroundingText(u.inserted.length(), 0); } finally { c.endBatchEdit(); }
+        try {
+            if (u.insertion.canUndo(c)) c.deleteSurroundingText(u.insertion.text.length(), 0);
+        } finally { c.endBatchEdit(); }
         clearChoices();
     }
 
@@ -2417,7 +2409,7 @@ public final class GigaKeyboard extends InputMethodService {
         if(candidates!=null && candidates.end>=0 && cursor!=candidates.end && cursor!=candidates.start && !isPreRetroEcho) {
             clearChoices();
         }
-        if(undo!=null && undo.expectedEnd>=0 && cursor!=undo.expectedEnd) clearChoices();
+        if(undo!=null && cursor!=undo.insertion.end) clearChoices();
         if (!tapBuffer.isEmpty() && !tapBuffer.matchesSelection(cursor)) {
             InputConnection ic = getCurrentInputConnection();
             boolean resynced = false;
@@ -2495,6 +2487,7 @@ public final class GigaKeyboard extends InputMethodService {
     private void micAct(MicGesture.Act act) {
         if (act == MicGesture.Act.START) startDictation();
         else if (act == MicGesture.Act.STOP) stopDictation();
+        else if (act == MicGesture.Act.DISCARD && active != null && !decoding) discard();
     }
     private void startDictation() {
         edited();

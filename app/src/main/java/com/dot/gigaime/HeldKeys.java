@@ -1,6 +1,7 @@
 package com.dot.gigaime;
 
 import android.graphics.Rect;
+import android.os.SystemClock;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
@@ -21,33 +22,39 @@ final class HeldKeys {
     }
 
     static final long DELETE_DELAY = 360, DELETE_INTERVAL = 76, SYMBOL_DELAY = 190;
-    private final View board;
+    private static final long SPACE_HOLD_MS = 250;
+    private enum SpaceMode { NONE, TAP, SWIPE, CURSOR }
+    private final SwipeBoard board;
     private final Action action;
     private final int slop;
-    private final float step;
+    private final float step, swipeDistance;
     private final Map<View,String> symbols = new LinkedHashMap<>();
-    private View deleteKey, quickKey, spaceKey, originalKey, highlighted;
+    private View deleteKey, quickKey, spaceKey, languageKey, originalKey, highlighted;
     private Rect originalBounds;
-    private boolean owns, deleting, repeating, expanded, spacing, cursorMode;
+    private boolean owns, deleting, repeating, expanded;
+    private SpaceMode spaceMode=SpaceMode.NONE;
     private int pointer, repeats;
-    private float x,y,downX,lastStep;
+    private float x,y,downX,downY,lastStep;
     private final int[] location = new int[2];
     private final Runnable timer = this::onTimer;
 
-    HeldKeys(View board, Action action) {
+    HeldKeys(SwipeBoard board, Action action) {
         this.board=board; this.action=action;
         slop=ViewConfiguration.get(board.getContext()).getScaledTouchSlop();
-        step=10*board.getResources().getDisplayMetrics().density;
+        float density=board.getResources().getDisplayMetrics().density;
+        step=10*density;
+        swipeDistance=32*density;
     }
     void clearKeys() {
         highlight(null);
-        deleteKey=null; quickKey=null; spaceKey=null; symbols.clear();
+        deleteKey=null; quickKey=null; spaceKey=null; languageKey=null; symbols.clear();
     }
     void deleteKey(View key) { deleteKey=key; }
     void quickKey(View key) { quickKey=key; }
-    void spaceKey(View key) { spaceKey=key; }
+    void spaceKey(View key, View language) { spaceKey=key; languageKey=language; }
     void symbolKey(View key,String text) { symbols.put(key,text); }
     boolean expanded() { return expanded; }
+    boolean canTapSpace() { return spaceMode==SpaceMode.TAP && originalKey!=null && action.validHold(); }
 
     private Rect bounds(View v) {
         v.getLocationOnScreen(location);
@@ -74,14 +81,19 @@ final class HeldKeys {
     private void onTimer() {
         SwipeStatus.trace("held timer: owns="+owns+" original="+(originalKey!=null)+" valid="+action.validHold()+" deleting="+deleting);
         if(!owns || originalKey==null || !action.validHold()) {
-            finish(null,false);
+            finish(null,null);
             return;
         }
-        if(deleting) {
+        if(spaceMode!=SpaceMode.NONE) {
+            if(spaceMode==SpaceMode.TAP) {
+                board.showCursorHint(originalKey);
+                board.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            }
+        } else if(deleting) {
             repeating=true;
             long next=action.repeatDelete(repeats++);
             if(next>0) board.postDelayed(timer,next);
-            else finish(null,false);
+            else finish(null,null);
         } else {
             expanded=true;
             originalKey.setPressed(false);
@@ -101,61 +113,84 @@ final class HeldKeys {
             if(SwipeStatus.debug) SwipeStatus.trace("held down: key="+(key==null ? "none" : key==deleteKey ? "delete" : key==spaceKey ? "space" : "123")+" raw="+x+","+y);
             if(key==null || !action.startHold()) return false;
             pointer=event.getPointerId(0); owns=true;
-            originalKey=key; originalBounds=bounds(key); deleting=key==deleteKey; spacing=key==spaceKey;
-            downX=x; repeats=0; cursorMode=false;
+            originalKey=key; originalBounds=bounds(key); deleting=key==deleteKey;
+            spaceMode=key==spaceKey ? SpaceMode.TAP : SpaceMode.NONE;
+            downX=x; downY=y; repeats=0;
             key.setPressed(true);
             if(deleting) board.postDelayed(timer,DELETE_DELAY);
             else if(key==quickKey) board.postDelayed(timer,SYMBOL_DELAY);
+            else if(key==spaceKey) {
+                long remaining=event.getDownTime()+SPACE_HOLD_MS-SystemClock.uptimeMillis();
+                board.postDelayed(timer,Math.max(0,remaining));
+            }
             return true;
         }
         if(!owns) return false;
         if(type==MotionEvent.ACTION_CANCEL || type==MotionEvent.ACTION_POINTER_DOWN ||
+                (type==MotionEvent.ACTION_UP && (event.getFlags() & MotionEvent.FLAG_CANCELED)!=0) ||
                 event.findPointerIndex(pointer)<0 || !action.validHold()) {
-            finish(null,false);
+            finish(null,null);
             if(type==MotionEvent.ACTION_CANCEL || type==MotionEvent.ACTION_UP) owns=false;
             return true;
         }
         // Single pointer is guaranteed; multi-touch disarms the entire stream.
         x=event.getRawX(); y=event.getRawY();
-        if(type==MotionEvent.ACTION_MOVE) {
-            if(spacing) {
-                if(!cursorMode && Math.abs(x-downX)>slop) {
-                    cursorMode=true; lastStep=x;
-                    if(originalKey!=null) originalKey.setPressed(false);
-                }
-                if(cursorMode) {
-                    float dx=x-lastStep;
-                    while(Math.abs(dx)>=step) {
-                        int dir=dx>0 ? 1 : -1;
-                        action.moveCursor(dir);
-                        lastStep+=dir*step; dx=x-lastStep;
-                    }
-                } else if(originalKey!=null && !inside(originalBounds,x,y,slop)) finish(null,false);
-            }
-            else if(expanded) refreshHighlight();
-            else if(originalKey!=null && !inside(originalBounds,x,y,slop)) finish(null,false);
+        if(spaceMode!=SpaceMode.NONE) {
+            handleSpace(event);
+        } else if(type==MotionEvent.ACTION_MOVE) {
+            if(expanded) refreshHighlight();
+            else if(originalKey!=null && !inside(originalBounds,x,y,slop)) finish(null,null);
         } else if(type==MotionEvent.ACTION_UP) {
-            if(expanded) finish(symbols.get(chosen()),false);
+            if(expanded) finish(symbols.get(chosen()),null);
             else {
-                boolean tap=originalKey!=null && !repeating && !cursorMode && inside(originalBounds,x,y,slop);
-                finish(null,tap);
+                boolean tap=originalKey!=null && !repeating && inside(originalBounds,x,y,slop);
+                finish(null,tap ? originalKey : null);
             }
-            owns=false;
         }
+        if(type==MotionEvent.ACTION_UP) owns=false;
         return true;
     }
-    private void finish(String choice,boolean tap) {
+
+    private void handleSpace(MotionEvent event) {
+        float dx=Math.abs(x-downX);
+        // Lock the gesture on the first deliberate movement, even if the finger lifts much later.
+        if(spaceMode==SpaceMode.TAP && dx>slop) {
+            board.removeCallbacks(timer);
+            boolean held=event.getEventTime()-event.getDownTime()>=SPACE_HOLD_MS;
+            spaceMode=languageKey!=null && !held ? SpaceMode.SWIPE : SpaceMode.CURSOR;
+            if(spaceMode==SpaceMode.CURSOR) board.showCursorHint(originalKey);
+            else board.hideCursorHint();
+            lastStep=x;
+            originalKey.setPressed(false);
+        }
+        if(spaceMode==SpaceMode.TAP && !inside(originalBounds,x,y,slop)) {
+            finish(null,null);
+        } else if(event.getActionMasked()==MotionEvent.ACTION_UP) {
+            View click=spaceMode==SpaceMode.TAP ? originalKey : null;
+            if(spaceMode==SpaceMode.SWIPE && dx>=swipeDistance && dx>=2*Math.abs(y-downY)) click=languageKey;
+            finish(null,click);
+        } else if(spaceMode==SpaceMode.CURSOR) {
+            while(Math.abs(x-lastStep)>=step) {
+                int dir=x>lastStep ? 1 : -1;
+                action.moveCursor(dir);
+                lastStep+=dir*step;
+            }
+        }
+    }
+
+    private void finish(String choice,View click) {
         board.removeCallbacks(timer);
-        SwipeStatus.trace("held end: expanded="+expanded+" chosen="+(choice!=null)+" tap="+tap);
+        if(spaceMode!=SpaceMode.NONE) board.hideCursorHint();
+        SwipeStatus.trace("held end: expanded="+expanded+" chosen="+(choice!=null)+" tap="+(click!=null));
         View original=originalKey;
         boolean wasExpanded=expanded;
         originalKey=null; originalBounds=null; expanded=false; deleting=false; repeating=false;
-        spacing=false; cursorMode=false;
+        spaceMode=SpaceMode.NONE;
         if(original!=null) original.setPressed(false);
         highlight(null);
         if(wasExpanded) action.hideQuickSymbols(choice);
-        else if(tap && original!=null && action.validHold()) original.performClick();
+        else if(click!=null && action.validHold()) click.performClick();
         action.endHold();
     }
-    void cancel() { if(originalKey!=null || expanded) finish(null,false); }
+    void cancel() { if(originalKey!=null || expanded) finish(null,null); }
 }
