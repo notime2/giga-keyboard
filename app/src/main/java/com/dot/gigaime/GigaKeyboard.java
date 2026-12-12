@@ -40,6 +40,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.view.inputmethod.SurroundingText;
 import android.widget.LinearLayout;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.InputStreamReader;
@@ -86,8 +87,15 @@ public final class GigaKeyboard extends InputMethodService {
     private enum Strip { EMPTY, PRIORITY, PENDING, FALLBACK }
     private Strip strip = Strip.EMPTY;
     private ClipboardOffer clipboard;
-    private boolean inputViewActive, stripQueued, clipboardListening, pasteShown, nextWordsRequested;
+    private ClipboardStore clipboardStore;
+    private ClipboardPanel clipboardPanel;
+    private FrameLayout stripFrame;
+    private ImageView clipboardButton;
+    private boolean inputViewActive, stripQueued, pasteShown, nextWordsRequested;
     private Boolean clipboardPresent;
+    private final Runnable historyListener = () -> {
+        if (clipboardPanel != null) clipboardPanel.refresh();
+    };
     private final Runnable stripRefresh = this::refreshStrip;
     private NextWordLexicon nextWords;
     private boolean nextWordsEnabled;
@@ -286,6 +294,10 @@ public final class GigaKeyboard extends InputMethodService {
 
     private final SharedPreferences.OnSharedPreferenceChangeListener swipePrefListener = (prefs, key) -> {
         if (destroyed) return;
+        if (SwipePrefs.CLIPBOARD_SINCE.equals(key) || SwipePrefs.CLIPBOARD_HOURS.equals(key)) {
+            configureClipboard(getCurrentInputEditorInfo());
+            return;
+        }
         if (SwipePrefs.THEME_MODE.equals(key)) {
             applyTheme();
             return;
@@ -332,10 +344,12 @@ public final class GigaKeyboard extends InputMethodService {
         SwipePrefs.prefs(this).registerOnSharedPreferenceChangeListener(swipePrefListener);
         PersonalDictionary.warm(this);
         PersonalDictionary.addListener(dictionaryListener);
-        clipboard = new ClipboardOffer(this, () -> {
-            clipboardPresent = null;
+        clipboardStore = ClipboardStore.get(this);
+        clipboard = new ClipboardOffer(this, clipboardStore, present -> {
+            clipboardPresent = present;
             requestStripRefresh();
         });
+        configureClipboard(getCurrentInputEditorInfo());
     }
 
     @SuppressWarnings("deprecation") // Legacy bar colors and icon flags are needed on older Android.
@@ -379,11 +393,13 @@ public final class GigaKeyboard extends InputMethodService {
     private void applyTheme() {
         ThemePalette next = SwipePrefs.theme(this);
         if (next == theme) return;
+        closeClipboard();
         theme = next;
         configureNavigationBar();
         if (root == null) return;
         root.setBackgroundColor(theme.kbBg);
         if (stripBg != null) stripBg.setColor(theme.kbStrip);
+        if (clipboardButton != null) clipboardButton.setColorFilter(theme.tonalFg);
         styleAbortButton();
         if (indicator != null) indicator.setTheme(theme);
         if (letters != null) {
@@ -444,6 +460,7 @@ public final class GigaKeyboard extends InputMethodService {
     }
 
     @Override public View onCreateInputView() {
+        closeClipboard();
         theme = SwipePrefs.theme(this);
         configureNavigationBar();
         root = new LinearLayout(this);
@@ -452,11 +469,21 @@ public final class GigaKeyboard extends InputMethodService {
         root.setFitsSystemWindows(true);
         root.setBackgroundColor(theme.kbBg);
         FrameLayout strip=new FrameLayout(this);
+        stripFrame = strip;
         stripBg=new GradientDrawable();
         stripBg.setColor(theme.kbStrip); stripBg.setCornerRadius(dp(8)); strip.setBackground(stripBg);
         root.addView(strip,new LinearLayout.LayoutParams(-1,dp(CHIP_HEIGHT+4)));
         candidateBar=row();
         strip.addView(candidateBar,new FrameLayout.LayoutParams(-1,-1));
+        clipboardButton = new ImageView(this);
+        clipboardButton.setImageResource(R.drawable.clipboard_icon);
+        clipboardButton.setScaleType(ImageView.ScaleType.CENTER);
+        clipboardButton.setColorFilter(theme.tonalFg);
+        clipboardButton.setContentDescription(getString(R.string.clip_title));
+        clipboardButton.setFocusable(true);
+        clipboardButton.setVisibility(View.GONE);
+        clipboardButton.setOnClickListener(v -> openClipboard());
+        strip.addView(clipboardButton, new FrameLayout.LayoutParams(dp(44), -1, Gravity.START));
         indicator=new VoiceIndicator(this, theme);
         strip.addView(indicator,new FrameLayout.LayoutParams(-1,-1));
         abortDictation=new TextView(this);
@@ -1864,17 +1891,91 @@ public final class GigaKeyboard extends InputMethodService {
         stripQueued=true;
         candidateBar.post(stripRefresh);
     }
-    private void listenClipboard(boolean listen) {
-        if(clipboardListening==listen) return;
-        clipboardListening=listen;
-        clipboardPresent=null;
-        clipboard.setListening(listen);
+    private void configureClipboard(EditorInfo editor) {
+        // A non-editable window can have TYPE_NULL while the user is copying in another app.
+        boolean restricted = editor != null && !canOffer(editor)
+            && (editor.inputType != InputType.TYPE_NULL
+                || (editor.imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0);
+        clipboard.configure(SwipePrefs.clipboardSince(this), restricted);
+        clipboardPresent = null;
+        if (!clipboard.available()) {
+            closeClipboard();
+            showClipboardButton(false);
+        }
+        requestStripRefresh();
+    }
+
+    private void showClipboardButton(boolean show) {
+        if (clipboardButton == null || show == (clipboardButton.getVisibility() == View.VISIBLE)) return;
+        clipboardButton.setVisibility(show ? View.VISIBLE : View.GONE);
+        candidateBar.setPaddingRelative(show ? dp(44) : 0, 0, 0, 0);
+    }
+
+    private boolean clipboardAllowed(InputConnection target, EditorInfo editor) {
+        return clipboard.available() && stripVisible() && active == null && !decoding && pendingSwipe == 0
+            && heldConnection == null && canOffer(editor) && strip != Strip.PENDING && undo == null
+            && target != null && target == getCurrentInputConnection() && editor == getCurrentInputEditorInfo();
+    }
+
+    private void openClipboard() {
+        InputConnection target = getCurrentInputConnection();
+        EditorInfo editor = getCurrentInputEditorInfo();
+        if (clipboardPanel != null || !clipboardAllowed(target, editor)) return;
+        int height = stripFrame.getHeight() + letters.getHeight();
+        if (height <= 0) return;
+        clipboardStore.refresh();
+        clipboardPresent = clipboard.capture();
+        clipboardPanel = new ClipboardPanel(this, theme, clipboardStore, new ClipboardPanel.Actions() {
+            @Override public void close() { closeClipboard(); }
+            @Override public void paste(List<String> items, String separator) {
+                if (!clipboardAllowed(target, editor) || items.isEmpty()) { close(); return; }
+                clipboardStore.refresh();
+                for (String item : items) if (!clipboardStore.history().contains(item)) return;
+                if (!insertClipboard(target, String.join(separator, items))) {
+                    Toast.makeText(GigaKeyboard.this, R.string.clip_failed, Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                clipboard.pastedFromHistory(items);
+                clipboardPresent = null;
+                close();
+                refreshCaps();
+            }
+        });
+        clipboardStore.addListener(historyListener);
+        stripFrame.setVisibility(View.GONE);
+        letters.setVisibility(View.GONE);
+        root.addView(clipboardPanel, new LinearLayout.LayoutParams(-1, height));
+    }
+
+    private void closeClipboard() {
+        if (clipboardPanel == null) return;
+        clipboardStore.removeListener(historyListener);
+        root.removeView(clipboardPanel);
+        clipboardPanel = null;
+        stripFrame.setVisibility(View.VISIBLE);
+        letters.setVisibility(View.VISIBLE);
+        requestStripRefresh();
+    }
+
+    @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_BACK && clipboardPanel != null) return true;
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_BACK && clipboardPanel != null) {
+            if (!event.isCanceled()) clipboardPanel.back();
+            return true;
+        }
+        return super.onKeyUp(keyCode, event);
     }
     private void stopStrip() {
         inputViewActive=false;
         if(stripQueued) candidateBar.removeCallbacks(stripRefresh);
         stripQueued=false;
-        listenClipboard(false);
+        closeClipboard();
+        showClipboardButton(false);
+        clipboardPresent=null;
         clearStrip();
     }
     private boolean stripVisible() {
@@ -1883,9 +1984,11 @@ public final class GigaKeyboard extends InputMethodService {
     }
     private void refreshStrip() {
         stripQueued=false;
+        if (clipboardPanel != null) return;
         if(stripVisible() && active==null && !decoding && heldConnection==null) {
             EditorInfo editor=getCurrentInputEditorInfo();
             maybeShowPending(editor);
+            showClipboardButton(clipboardAllowed(getCurrentInputConnection(), editor));
             if(strip!=Strip.PRIORITY && strip!=Strip.PENDING && pendingSwipe==0 && canOffer(editor)) {
                 InputConnection target=getCurrentInputConnection();
                 if(target!=null) {
@@ -1893,13 +1996,11 @@ public final class GigaKeyboard extends InputMethodService {
                     return;
                 }
             }
-        }
-        listenClipboard(false);
+        } else showClipboardButton(false);
         if(strip==Strip.FALLBACK) clearStrip();
     }
     private void renderFallbacks(InputConnection target,EditorInfo editor) {
-        listenClipboard(true);
-        if(clipboardPresent==null) clipboardPresent=clipboard.hasText();
+        if(clipboardPresent==null) clipboardPresent=clipboard.available() && clipboard.capture();
         boolean paste=clipboardPresent;
         Prediction prediction=predictionAt(target);
         String[] words=prediction==null ? null : prediction.words;
@@ -1976,12 +2077,14 @@ public final class GigaKeyboard extends InputMethodService {
         }
         refreshCaps();
     }
+    private boolean insertClipboard(InputConnection target, String text) {
+        clearAutocorrectTransient(true);
+        edited();
+        return target.commitText(text, 1);
+    }
     private void pasteClipboard(InputConnection target,EditorInfo editor) {
-        if(!pasteShown || !fallbackStillCurrent(target,editor)) return;
-        if(clipboard.paste(text -> {
-            edited();
-            return target.commitText(text,1);
-        })) {
+        if(clipboardPanel != null || !pasteShown || !fallbackStillCurrent(target,editor)) return;
+        if(clipboard.paste(text -> insertClipboard(target,text))) {
             clipboardPresent=false;
             refreshCaps();
         } else {
@@ -2274,6 +2377,10 @@ public final class GigaKeyboard extends InputMethodService {
         if (mic == null || indicator == null) return;
         boolean allowed = canDictate(getCurrentInputEditorInfo());
         int state = decoding ? VoiceIndicator.DECODING : active != null ? VoiceIndicator.RECORDING : 0;
+        if (state != 0) {
+            closeClipboard();
+            showClipboardButton(false);
+        }
         mic.setEnabled(allowed);
         mic.setAlpha(1f);
         mic.setState(state);
@@ -2363,6 +2470,7 @@ public final class GigaKeyboard extends InputMethodService {
         stopStrip();
         cancelHeldKeys();
         super.onStartInput(info, restarting);
+        configureClipboard(info);
         cursor = info.initialSelStart == info.initialSelEnd ? info.initialSelStart : -1;
         clearAutocorrectTransient(true);
         adaptiveLabels.onFieldChange(!canOffer(info));
@@ -2375,9 +2483,12 @@ public final class GigaKeyboard extends InputMethodService {
         edited(); detach();
     }
     @Override public void onStartInputView(EditorInfo info, boolean restarting) {
+        closeClipboard();
         cancelHeldKeys();
         super.onStartInputView(info, restarting);
         inputViewActive=true;
+        configureClipboard(info);
+        clipboardStore.refresh();
         swipeEnabled=SwipePrefs.enabled(this);
         syncAutocorrectPrefs();
         symbolPage=1;
@@ -2463,6 +2574,7 @@ public final class GigaKeyboard extends InputMethodService {
         clearAutocorrectTransient(true);
         flushAdaptiveStore();
         stopStrip(); cancelHeldKeys(); edited(); detach(); super.onFinishInput();
+        if (!destroyed) configureClipboard(null);
     }
     @Override public void onWindowHidden() {
         clearAutocorrectTransient(true);
@@ -2471,6 +2583,7 @@ public final class GigaKeyboard extends InputMethodService {
     }
     @Override public void onDestroy() {
         destroyed = true;
+        clipboard.stop();
         clearAutocorrectTransient(true);
         flushAdaptiveStore();
         stopStrip();

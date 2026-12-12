@@ -95,7 +95,47 @@ public final class TypingSmoke {
         System.out.println("Dictionary backup: round trip, weights, merge, malformed files and capacity passed");
     }
 
+    private static void checkClipboard() {
+        long hour = 3_600_000L, now = 123 * hour;
+        ClipboardHistory h = new ClipboardHistory();
+        require(h.hours == 2, "new clipboard history defaults to two hours");
+        for (int hours : new int[]{1, 2, 6, 24, 0}) {
+            h = new ClipboardHistory();
+            h.retain(hours, now);
+            require(h.hours == hours, "retention option " + hours);
+            require(h.copy("alpha", now) && h.copy("beta", now + 1), "distinct clips");
+            h.togglePin("alpha");
+            require(h.copy("alpha", now + 2), "recopy refreshes time");
+            require(h.recent().equals(List.of("alpha","beta")), "recopy moves to top without duplicates");
+            if (hours == 0) {
+                h.expire(now + hour * 365);
+                require(h.recent().size() == 2, "no time limit");
+            } else {
+                h.expire(now + hours * hour + 1);
+                require(h.recent().equals(List.of("alpha")), "exact expiry boundary");
+                h.expire(now + hours * hour + 2);
+                require(h.recent().isEmpty(), "renewed copy expires at its own deadline");
+            }
+            require(h.pinned.equals(List.of("alpha")), "pins survive expiry");
+        }
+        h.retain(1, now + 4 * hour);
+        require(h.recent().isEmpty(), "shorter retention applies immediately");
+        h.copy("expired", now + 5 * hour);
+        h.retain(0, now + 6 * hour);
+        require(h.recent().isEmpty(), "extending the interval cannot resurrect an expired entry");
+        for (int n=0; n<25; n++) h.copy("item"+n, now+7*hour+n);
+        require(h.recent().size()==20 && h.recent().get(19).equals("item5"), "limit of 20 unique recent clips");
+        h.clearRecent();
+        require(!h.copy("item24", now+7*hour+24) && h.recent().isEmpty(), "clear survives rereading the same system clip");
+        require(h.pinned.equals(List.of("alpha")), "clear recent keeps pins");
+        h.copy("alpha", now+8*hour);
+        h.remove("alpha");
+        require(h.recent().isEmpty() && h.pinned.isEmpty(), "delete removes both copies");
+        System.out.println("Clipboard: all retention periods, expiry, recopy, limit, clear, pins and delete passed");
+    }
+
     public static void main(String[] args) throws IOException {
+        checkClipboard();
         for (boolean ru : new boolean[]{true,false}) {
             Map<Character, SwipeDecoder.Point> keys = geometry(ru);
             Path file = Path.of(args[0], ru ? "ru.txt" : "en.txt");

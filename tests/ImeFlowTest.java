@@ -28,6 +28,9 @@ import java.util.List;
 
 public final class ImeFlowTest extends Instrumentation {
     private static final String PASTE = "Вставить из буфера", NEXT_WORD = "Следующее слово: ";
+    private static final String[] CLIP_SETTINGS = {"История буфера обмена", "Clipboard history"};
+    private static final String[] CLIP_OPEN = {"Буфер обмена", "Clipboard"};
+    private boolean clipboardSuite;
     private UiAutomation ui;
     private FixtureActivity app;
     private boolean holds, symbols, choices, comma, suggestions, autocorrect, learning;
@@ -41,6 +44,7 @@ public final class ImeFlowTest extends Instrumentation {
         choices=args!=null && "choices".equals(args.getString("suite"));
         comma=args!=null && "comma".equals(args.getString("suite"));
         suggestions=args!=null && "suggestions".equals(args.getString("suite"));
+        clipboardSuite=args!=null && "clipboard".equals(args.getString("suite"));
         autocorrect=args!=null && "autocorrect".equals(args.getString("suite"));
         learning=args!=null && "learning".equals(args.getString("suite"));
         overlap=args!=null && "overlap".equals(args.getString("suite"));
@@ -108,6 +112,11 @@ public final class ImeFlowTest extends Instrumentation {
             if(comma) {
                 testComma();
                 out.putString("stream","\nPASS: comma spacing, existing spaces, swipe punctuation and password fields.\n");
+                finish(-1,out); return;
+            }
+            if(clipboardSuite) {
+                testClipboardPanel();
+                out.putString("stream","\nPASS: clipboard opt-in, privacy, selection, multiple paste, pins and deletion.\n");
                 finish(-1,out); return;
             }
             if(suggestions) {
@@ -576,7 +585,73 @@ public final class ImeFlowTest extends Instrumentation {
         setText("word");
         tap(","); expect("word,");
     }
+    private void testClipboardPanel() {
+        resetAndFocus(app.normal);
+        setClipboard(clipboardText("before opt-in"));
+        expectQuiet("off by default","",PASTE,CLIP_OPEN[0],CLIP_OPEN[1]);
+        setSetupSwitch(true,CLIP_SETTINGS);
+        try {
+            resetAndFocus(app.normal);
+            tap(CLIP_OPEN);
+            findNode("История пока пуста","No recent clips");
+            tap("К клавиатуре","Back to keyboard");
+            for(EditText privateField:new EditText[]{app.privateText,app.password}) {
+                focus(privateField);
+                expectQuiet("blocked field","",PASTE,CLIP_OPEN[0],CLIP_OPEN[1]);
+                setClipboard(clipboardText("blocked in private"));
+                expectQuiet("private copy","",PASTE,CLIP_OPEN[0],CLIP_OPEN[1]);
+            }
+            focus(app.normal);
+            expectQuiet("private clip must not resurface","",PASTE);
+            ClipData sensitive=clipboardText("do not keep");
+            PersistableBundle extras=new PersistableBundle();
+            extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE,true);
+            sensitive.getDescription().setExtras(extras);
+            setClipboard(sensitive);
+            tap(CLIP_OPEN);
+            findNode("История пока пуста","No recent clips");
+            setClipboard(clipboardText("first fragment"));
+            findNode("first fragment");
+            setClipboard(clipboardText("second fragment"));
+            findNode("second fragment");
+            tap("Действия с фрагментом 2","Actions for clip 2");
+            tap("Закрепить","Pin");
+            tap("Закреплённые","Pinned");
+            findNode("first fragment");
+            tap("Выбрать","Select");
+            tap("first fragment");
+            tap("Недавние","Recent");
+            tap("second fragment");
+            tap("Вставить (2)","Paste (2)");
+            expect("first fragment\nsecond fragment");
+            expectQuiet("quick paste hidden after using newest","first fragment\nsecond fragment",PASTE);
+            setText("left old right");
+            runOnMainSync(()->field.setSelection(8,5));
+            tap(CLIP_OPEN);
+            tap("first fragment"); expect("left first fragment right");
+            if(!"second fragment".contentEquals(app.getSystemService(ClipboardManager.class)
+                    .getPrimaryClip().getItemAt(0).getText())) throw new AssertionError("History replaced the system clip");
+            tap(CLIP_OPEN);
+            tap("Закреплённые","Pinned");
+            if(!findNode("first fragment").performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK))
+                throw new AssertionError("Cannot open full clip");
+            tap("Удалить","Delete");
+            tap("Удалить","Delete");
+            findNode("Нет закреплённых","No pinned clips");
+            focus(app.privateText);
+            expectQuiet("closed when editor changed","",PASTE,CLIP_OPEN[0],CLIP_OPEN[1],"second fragment");
+        } finally {
+            setClipboard(clipboardText(""));
+            setSetupSwitch(false,CLIP_SETTINGS);
+        }
+        resetAndFocus(app.normal);
+        setClipboard(clipboardText("after disabling"));
+        expectQuiet("disabled again","",PASTE,CLIP_OPEN[0],CLIP_OPEN[1]);
+        setClipboard(clipboardText(""));
+    }
+
     private void testSuggestions() {
+        setSetupSwitch(true,CLIP_SETTINGS);
         setClipboard(clipboardText(""));
         try {
             EditText[] second={null};
@@ -593,38 +668,41 @@ public final class ImeFlowTest extends Instrumentation {
                 spaceAfter("we");
                 glide("go"); expect("we go ");
                 spaceAfter("hello");
-                expectQuiet("next-word suggestions disabled","hello ",NEXT_WORD,"world");
+                expectQuiet("next-word suggestions disabled","hello ",NEXT_WORD,"everyone");
                 focus(second[0]);
             } else testNextWords(second[0]);
             testClipboard(second[0]);
         } finally {
             setClipboard(clipboardText(""));
+            setSetupSwitch(false,CLIP_SETTINGS);
         }
     }
     private void testNextWords(EditText second) {
         focus(app.normal);
         if(findNode("RU","EN").getText().toString().equals("EN")) tap("EN");
         spaceAfter("привет");
-        tap(NEXT_WORD+"как","как"); expect("привет как ");
+        tap(NEXT_WORD+"всем","всем"); expect("привет всем ");
         spaceAfter("с днём");
         tap(NEXT_WORD+"рождения","рождения"); expect("с днём рождения ");
         tap("RU");
         spaceAfter("hello");
-        tap(NEXT_WORD+"world","world"); expect("hello world ");
-        spaceAfter("can you text");
-        tap(NEXT_WORD+"me","me"); expect("can you text me ");
+        tap(NEXT_WORD+"everyone","everyone"); expect("hello everyone ");
+        spaceAfter("send a text");
+        tap(NEXT_WORD+"message","message"); expect("send a text message ");
         spaceAfter("you and");
         tap(NEXT_WORD+"I"); expect("you and I ");
 
         spaceAfter("hello");
-        findNode(NEXT_WORD+"world","world");
+        findNode(NEXT_WORD+"everyone","everyone");
         runOnMainSync(() -> field.setSelection(0));
-        expectQuiet("cursor moved off the prediction context","hello ",NEXT_WORD,"world");
+        expectQuiet("cursor moved off the prediction context","hello ",NEXT_WORD,"everyone");
 
         spaceAfter("hello");
-        findNode(NEXT_WORD+"world","world");
+        findNode(NEXT_WORD+"everyone","everyone");
         focus(second);
-        expectQuiet("switched normal editors","",PASTE,NEXT_WORD,"world");
+        // Empty fields have their own start-of-sentence row. No continuation of "hello" may leak.
+        findNode(NEXT_WORD+"I");
+        expectQuiet("switched normal editors","",PASTE,NEXT_WORD+"everyone",NEXT_WORD+"there",NEXT_WORD+"to");
         if(!"hello ".equals(readText(app.normal)))
             throw new AssertionError("Changing editor modified the old prediction context");
     }
@@ -678,11 +756,11 @@ public final class ImeFlowTest extends Instrumentation {
             setClipboard(clipboardText("Visible in normal editor"));
             findNode(PASTE);
             focus(editor);
-            expectQuiet("entered "+kind,"",PASTE,NEXT_WORD,"world");
+            expectQuiet("entered "+kind,"",PASTE,NEXT_WORD,"everyone");
             spaceAfter("hello");
-            expectQuiet("completed word in "+kind,"hello ",PASTE,NEXT_WORD,"world");
+            expectQuiet("completed word in "+kind,"hello ",PASTE,NEXT_WORD,"everyone");
             setClipboard(clipboardText("Changed in private editor"));
-            expectQuiet("clipboard updated in "+kind,"hello ",PASTE,NEXT_WORD,"world");
+            expectQuiet("clipboard updated in "+kind,"hello ",PASTE,NEXT_WORD,"everyone");
         }
     }
     private void expectBlockedClipboard(String kind,ClipData blocked) {
@@ -790,6 +868,13 @@ public final class ImeFlowTest extends Instrumentation {
                             gesture(new Rect[]{sr}, 40);
                         }
                         SystemClock.sleep(450);
+                        if(labels==CLIP_SETTINGS && !wantChecked) {
+                            AccessibilityNodeInfo confirm=findAnyWindowNode("Выключить","Turn off","ВЫКЛЮЧИТЬ","TURN OFF");
+                            if(confirm!=null && confirm.isClickable()) {
+                                confirm.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                                SystemClock.sleep(400);
+                            }
+                        }
                     }
                     returnToFixture();
                     return;
