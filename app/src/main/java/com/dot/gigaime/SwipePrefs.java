@@ -11,6 +11,8 @@ final class SwipePrefs {
     private static final String SWIPE = "glide_typing";
     private static final String SPACE_SWIPE_LANGUAGE = "space_swipe_language";
     static final String NEXT_WORD_SUGGESTIONS = "next_word_suggestions";
+    static final String CLIPBOARD_SINCE = "clipboard_enabled_since";
+    static final String CLIPBOARD_HOURS = "clipboard_hours";
     static final String AUTOCORRECT = "autocorrect";
     static final String AUTO_YO = "auto_yo";
     static final String RETROACTIVE_REPAIR = "retroactive_repair";
@@ -50,6 +52,18 @@ final class SwipePrefs {
     }
 
     static void nextWordSuggestions(Context c, boolean value) { prefs(c).edit().putBoolean(NEXT_WORD_SUGGESTIONS,value).apply(); }
+    static long clipboardSince(Context c) { return prefs(c).getLong(CLIPBOARD_SINCE, 0); }
+    static void clipboardEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putLong(CLIPBOARD_SINCE, enabled ? System.currentTimeMillis() : 0).apply();
+        if (!enabled) ClipboardStore.get(c).clearRecent();
+    }
+    static int clipboardHours(Context c) {
+        return ClipboardHistory.validHours(prefs(c).getInt(CLIPBOARD_HOURS, ClipboardHistory.DEFAULT_HOURS));
+    }
+    static void clipboardHours(Context c, int hours) {
+        prefs(c).edit().putInt(CLIPBOARD_HOURS, ClipboardHistory.validHours(hours)).apply();
+        ClipboardStore.get(c).retain(clipboardHours(c));
+    }
     static boolean autocorrect(Context c) { return prefs(c).getBoolean(AUTOCORRECT, false); }
     static void autocorrect(Context c, boolean value) { prefs(c).edit().putBoolean(AUTOCORRECT, value).apply(); }
     static boolean autoYo(Context c) { return prefs(c).getBoolean(AUTO_YO, false); }

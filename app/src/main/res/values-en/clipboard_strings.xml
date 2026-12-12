@@ -1,0 +1,48 @@
+<resources>
+    <string name="clip_title">Clipboard</string>
+    <string name="clip_enable">Clipboard history</string>
+    <string name="clip_hint">Shows a Paste button and saves up to 20 recent text clips on this device. Disabled in password and private fields. Pinned clips stay until you delete them.</string>
+    <string name="clip_retention">Keep recent clips for</string>
+    <string-array name="clip_hours">
+        <item>1 hour</item>
+        <item>2 hours</item>
+        <item>6 hours</item>
+        <item>24 hours</item>
+        <item>No time limit</item>
+    </string-array>
+    <string name="clip_clear_recent">Clear recent clips</string>
+    <string name="clip_clear_pinned">Delete pinned clips</string>
+    <string name="clip_clear_title">Clear recent clips?</string>
+    <string name="clip_clear_message">Pinned clips and the Android clipboard will stay intact.</string>
+    <string name="clip_pins_title">Delete all pinned clips?</string>
+    <string name="clip_pins_message">This removes all pins. Recent copies remain until they expire.</string>
+    <string name="clip_disable_title">Disable clipboard history?</string>
+    <string name="clip_disable_message">The keyboard will stop reading the clipboard. Recent clips will be deleted. Pinned clips will be hidden until you turn history back on.</string>
+    <string name="clip_disable">Turn off</string>
+    <string name="clip_recent">Recent</string>
+    <string name="clip_pinned">Pinned</string>
+    <string name="clip_select">Select</string>
+    <string name="clip_paste_count">Paste (%1$d)</string>
+    <string name="clip_empty">No recent clips</string>
+    <string name="clip_empty_hint">Copy text to see it here.</string>
+    <string name="clip_no_pins">No pinned clips</string>
+    <string name="clip_pin_hint">Touch and hold a clip, then tap Pin.</string>
+    <string name="clip_back">Back to keyboard</string>
+    <string name="clip_back_list">Back to clips</string>
+    <string name="clip_more">Actions for clip %1$d</string>
+    <string name="clip_detail">Full clip</string>
+    <string name="clip_pin">Pin</string>
+    <string name="clip_unpin">Unpin</string>
+    <string name="clip_delete">Delete</string>
+    <string name="clip_delete_title">Delete this clip?</string>
+    <string name="clip_delete_hint">This removes the clip from both lists.</string>
+    <string name="clip_paste">Paste</string>
+    <string name="clip_separator">Separator</string>
+    <string-array name="clip_separators">
+        <item>New line</item>
+        <item>Space</item>
+        <item>Comma</item>
+        <item>No separator</item>
+    </string-array>
+    <string name="clip_failed">Could not paste text</string>
+</resources>

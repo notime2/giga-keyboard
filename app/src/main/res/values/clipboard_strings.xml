@@ -1,0 +1,48 @@
+<resources>
+    <string name="clip_title">Буфер обмена</string>
+    <string name="clip_enable">История буфера обмена</string>
+    <string name="clip_hint">Клавиатура показывает кнопку \"Вставить\" и хранит на устройстве до 20 недавних фрагментов текста. В полях паролей и приватных полях буфер отключён. Закреплённые фрагменты остаются до удаления.</string>
+    <string name="clip_retention">Срок хранения истории</string>
+    <string-array name="clip_hours">
+        <item>1 час</item>
+        <item>2 часа</item>
+        <item>6 часов</item>
+        <item>24 часа</item>
+        <item>Без ограничения по времени</item>
+    </string-array>
+    <string name="clip_clear_recent">Очистить недавние</string>
+    <string name="clip_clear_pinned">Удалить закреплённые</string>
+    <string name="clip_clear_title">Очистить недавние?</string>
+    <string name="clip_clear_message">Закреплённые фрагменты и системный буфер Android сохранятся.</string>
+    <string name="clip_pins_title">Удалить все закреплённые фрагменты?</string>
+    <string name="clip_pins_message">Фрагменты исчезнут из закреплённых. Недавние копирования сохранятся до истечения срока.</string>
+    <string name="clip_disable_title">Отключение истории</string>
+    <string name="clip_disable_message">Клавиатура перестанет читать буфер. Недавние записи удалятся, закреплённые будут скрыты до следующего включения.</string>
+    <string name="clip_disable">Выключить</string>
+    <string name="clip_recent">Недавние</string>
+    <string name="clip_pinned">Закреплённые</string>
+    <string name="clip_select">Выбрать</string>
+    <string name="clip_paste_count">Вставить (%1$d)</string>
+    <string name="clip_empty">История пока пуста</string>
+    <string name="clip_empty_hint">Скопируйте текст, чтобы он появился здесь.</string>
+    <string name="clip_no_pins">Нет закреплённых</string>
+    <string name="clip_pin_hint">Удержите фрагмент и нажмите \"Закрепить\".</string>
+    <string name="clip_back">К клавиатуре</string>
+    <string name="clip_back_list">К списку</string>
+    <string name="clip_more">Действия с фрагментом %1$d</string>
+    <string name="clip_detail">Фрагмент целиком</string>
+    <string name="clip_pin">Закрепить</string>
+    <string name="clip_unpin">Открепить</string>
+    <string name="clip_delete">Удалить</string>
+    <string name="clip_delete_title">Удалить фрагмент?</string>
+    <string name="clip_delete_hint">Фрагмент исчезнет из недавних и закреплённых.</string>
+    <string name="clip_paste">Вставить</string>
+    <string name="clip_separator">Разделитель фрагментов</string>
+    <string-array name="clip_separators">
+        <item>С новой строки</item>
+        <item>Через пробел</item>
+        <item>Через запятую</item>
+        <item>Без разделителя</item>
+    </string-array>
+    <string name="clip_failed">Не удалось вставить текст</string>
+</resources>

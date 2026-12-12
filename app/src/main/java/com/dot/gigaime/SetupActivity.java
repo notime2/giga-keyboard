@@ -58,6 +58,9 @@ public final class SetupActivity extends Activity {
     private TextView modelPill, modelSub, micPill, micSub, imePill, imeSub;
     private TextView swipeStatus, dictBadge, dictCounts, dictionaryStatus;
     private Switch autoYoSwitch, retroSwitch, adaptiveSwitch;
+    private ClipboardStore clipboardStore;
+    private final Runnable clipboardListener = this::updateClipboardViews;
+    private Button retentionButton, clearRecent, clearPinned;
     private TextView autoYoSub, retroSub, adaptiveSub, adaptiveResetStatus;
     private LinearLayout adaptiveStatusBox;
     private TextView adaptiveTapsPill, adaptiveTapsDetail, adaptiveSwipePill, adaptiveSwipeDetail;
@@ -341,6 +344,7 @@ public final class SetupActivity extends Activity {
         buildHero(content);
         buildSetupCard(content);
         buildSwipeCard(content);
+        buildClipboardCard(content);
         buildDictionaryCard(content);
         buildGuideCard(content);
 
@@ -776,6 +780,66 @@ public final class SetupActivity extends Activity {
         }
     }
 
+    private void buildClipboardCard(LinearLayout content) {
+        clipboardStore = ClipboardStore.get(this);
+        LinearLayout card = card(content);
+        heading(card, getString(R.string.clip_title), 0);
+        toggle(card, getString(R.string.clip_enable), SwipePrefs.clipboardSince(this) > 0, (v, checked) -> {
+            if (!checked && !clipboardStore.history().copies.isEmpty()) {
+                v.setChecked(true);
+                new AlertDialog.Builder(this)
+                    .setTitle(R.string.clip_disable_title)
+                    .setMessage(R.string.clip_disable_message)
+                    .setNegativeButton(R.string.settings_cancel, null)
+                    .setPositiveButton(R.string.clip_disable, (dialog, which) -> {
+                        SwipePrefs.clipboardEnabled(this, false);
+                        v.setChecked(false);
+                        updateClipboardViews();
+                    }).show();
+                return;
+            }
+            if (checked != (SwipePrefs.clipboardSince(this) > 0)) SwipePrefs.clipboardEnabled(this, checked);
+            updateClipboardViews();
+        });
+        text(card, getString(R.string.clip_hint), 14, false, theme.muted, 4);
+        retentionButton = tonal(card, "", v -> {
+            new AlertDialog.Builder(this)
+                .setTitle(R.string.clip_retention)
+                .setSingleChoiceItems(R.array.clip_hours, retentionIndex(), (dialog, which) -> {
+                    SwipePrefs.clipboardHours(this, ClipboardHistory.PERIODS[which]);
+                    updateClipboardViews();
+                    dialog.dismiss();
+                }).show();
+        });
+        clearRecent = tonal(card, getString(R.string.clip_clear_recent), v -> new AlertDialog.Builder(this)
+            .setTitle(R.string.clip_clear_title).setMessage(R.string.clip_clear_message)
+            .setNegativeButton(R.string.settings_cancel, null)
+            .setPositiveButton(R.string.clip_clear_recent, (dialog, which) -> clipboardStore.clearRecent()).show());
+        clearPinned = tonal(card, getString(R.string.clip_clear_pinned), v -> new AlertDialog.Builder(this)
+            .setTitle(R.string.clip_pins_title).setMessage(R.string.clip_pins_message)
+            .setNegativeButton(R.string.settings_cancel, null)
+            .setPositiveButton(R.string.clip_delete, (dialog, which) -> clipboardStore.clearPinned()).show());
+        clipboardStore.addListener(clipboardListener);
+        updateClipboardViews();
+    }
+
+    private int retentionIndex() {
+        int hours = SwipePrefs.clipboardHours(this);
+        for (int i = 0; i < ClipboardHistory.PERIODS.length; i++) {
+            if (ClipboardHistory.PERIODS[i] == hours) return i;
+        }
+        return 1;
+    }
+
+    private void updateClipboardViews() {
+        boolean enabled = SwipePrefs.clipboardSince(this) > 0;
+        retentionButton.setText(getString(R.string.clip_retention) + " · "
+            + getResources().getStringArray(R.array.clip_hours)[retentionIndex()]);
+        retentionButton.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        clearRecent.setVisibility(enabled && !clipboardStore.history().copies.isEmpty() ? View.VISIBLE : View.GONE);
+        clearPinned.setVisibility(clipboardStore.history().pinned.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
     private void buildDictionaryCard(LinearLayout content) {
         LinearLayout card = card(content);
         LinearLayout head = row(card, 0);
@@ -1010,6 +1074,7 @@ public final class SetupActivity extends Activity {
             return;
         }
         styleThemeButtons();
+        clipboardStore.refresh();
         warmAdaptiveSummaries();
         updateAutocorrectViews();
         ui.removeCallbacks(refresh);
@@ -1017,6 +1082,7 @@ public final class SetupActivity extends Activity {
     }
     @Override protected void onPause() { ui.removeCallbacks(refresh); super.onPause(); }
     @Override protected void onDestroy() {
+        clipboardStore.removeListener(clipboardListener);
         PersonalDictionary.removeListener(dictionaryListener);
         super.onDestroy();
     }
