@@ -13,6 +13,7 @@ JAVA_DIR = MAIN / "java" / "com" / "dot" / "gigaime"
 SOURCES = [
     JAVA_DIR / f"{name}.java"
     for name in (
+        "WordProfile",
         "SwipeDecoder",
         "WordLexicon",
         "WordTable",

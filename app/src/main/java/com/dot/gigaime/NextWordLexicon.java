@@ -124,6 +124,11 @@ final class NextWordLexicon {
     // Returns the asset's ranked row, not any text from the editor. The cursor must follow
     // whitespace, or sit at the start of the field. fieldStart: text[0] is the field start.
     String[] following(CharSequence text, int cursor, boolean fieldStart, boolean ru) {
+        return following(text, cursor, fieldStart, ru, null, null, WordTable.EMPTY);
+    }
+
+    String[] following(CharSequence text, int cursor, boolean fieldStart, boolean ru,
+                       WordProfile profile, TypingModel model, WordTable... words) {
         Table table = ru ? russian : english;
         if (table == null || cursor < 0 || cursor > text.length()) return null;
         if (cursor == 0 ? !fieldStart : !whitespace(text.charAt(cursor - 1))) return null;
@@ -168,6 +173,11 @@ final class NextWordLexicon {
         boolean point = START.equals(last) || word
             || (",".equals(last) || ":".equals(last) || "\u2014".equals(last));
         if (!point || OTHER.equals(last)) return null;
-        return table.following(OTHER.equals(before) ? null : before, last);
+        String[] base = table.following(OTHER.equals(before) ? null : before, last);
+        if (!word || profile == null) return base;
+        String context = before != null && valid.matcher(before).matches() ? before + " " + last : last;
+        String[] result = profile.predict(context, base, words);
+        if (result != base && model.isBlocked(result[0])) return base;
+        return result;
     }
 }

@@ -56,7 +56,7 @@ public final class SetupActivity extends Activity {
     private ScrollView scroll;
     private HeightSeekBar heightSlider;
     private TextView modelPill, modelSub, micPill, micSub, imePill, imeSub;
-    private TextView swipeStatus, dictBadge, dictCounts, dictionaryStatus;
+    private TextView swipeStatus, symbolHoldHint, dictBadge, dictCounts, dictionaryStatus;
     private Switch autoYoSwitch, retroSwitch, adaptiveSwitch;
     private ClipboardStore clipboardStore;
     private final Runnable clipboardListener = this::updateClipboardViews;
@@ -556,6 +556,18 @@ public final class SetupActivity extends Activity {
         text(card, getString(R.string.settings_space_swipe_language_hint), 14, false, theme.muted, 4);
         toggle(card, getString(R.string.settings_next_word), SwipePrefs.nextWordSuggestions(this),
             (v, checked) -> SwipePrefs.nextWordSuggestions(this, checked));
+        toggle(card, getString(R.string.settings_word_personalization), SwipePrefs.wordPersonalization(this),
+            (v, checked) -> SwipePrefs.wordPersonalization(this, checked));
+        text(card, getString(R.string.settings_word_personalization_hint), 14, false, theme.muted, 4);
+        tonal(card, getString(R.string.settings_word_reset), v -> new AlertDialog.Builder(this)
+            .setTitle(R.string.settings_word_reset_title)
+            .setMessage(R.string.settings_word_reset_body)
+            .setNegativeButton(R.string.settings_cancel, null)
+            .setPositiveButton(R.string.settings_word_reset_action, (dialog, which) -> {
+                WordProfileStore.reset(this, done -> Toast.makeText(this,
+                    done ? R.string.settings_word_reset_done : R.string.settings_word_reset_failed,
+                    Toast.LENGTH_SHORT).show());
+            }).show());
         toggle(card, getString(R.string.settings_autocorrect), SwipePrefs.autocorrect(this), (v, checked) -> {
             SwipePrefs.autocorrect(this, checked);
             updateAutocorrectViews();
@@ -621,6 +633,10 @@ public final class SetupActivity extends Activity {
         prominentSub[0] = text(card, getString(R.string.settings_prominent_symbols_hint), 14, false, theme.muted, 4);
         enabledLook(prominentSymbols[0], symbolsOn);
         prominentSub[0].setAlpha(symbolsOn ? 1f : 0.48f);
+        pressDuration(card, SwipePrefs.KEY_VIBRATION, R.string.settings_key_vibration,
+            getString(R.string.settings_key_vibration_hint), R.string.settings_vibration_duration);
+        symbolHoldHint = pressDuration(card, SwipePrefs.SYMBOL_HOLD, R.string.settings_symbol_hold,
+            "", R.string.settings_symbol_delay);
         text(card, getString(R.string.settings_theme), 16, true, theme.ink, 12);
         LinearLayout themeRowTop = row(card, 8);
         LinearLayout themeRowBottom = row(card, 8);
@@ -638,10 +654,7 @@ public final class SetupActivity extends Activity {
         height.setMin(SwipePrefs.MIN_KEY_HEIGHT_DP);
         height.setMax(SwipePrefs.MAX_KEY_HEIGHT_DP);
         height.setProgress(SwipePrefs.keyboardHeightDp(this));
-        height.setMinimumHeight(dp(48));
-        height.setThumbTintList(ColorStateList.valueOf(theme.switchOnThumb));
-        height.setProgressTintList(ColorStateList.valueOf(theme.accent));
-        height.setProgressBackgroundTintList(ColorStateList.valueOf(theme.switchOffTrack));
+        styleSlider(height);
         text(card, getString(R.string.settings_height), 16, true, theme.ink, 12).setLabelFor(height.getId());
         card.addView(height, lp(-1, -2, 0));
         text(card, getString(R.string.settings_height_hint), 14, false, theme.muted, 0);
@@ -668,6 +681,63 @@ public final class SetupActivity extends Activity {
 
         swipeStatus = text(card, "", 14, false, theme.muted, 10);
         swipeStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    }
+
+    private void styleSlider(SeekBar slider) {
+        slider.setMinimumHeight(dp(48));
+        slider.setThumbTintList(ColorStateList.valueOf(theme.switchOnThumb));
+        slider.setProgressTintList(ColorStateList.valueOf(theme.accent));
+        slider.setProgressBackgroundTintList(ColorStateList.valueOf(theme.switchOffTrack));
+    }
+
+    private TextView pressDuration(LinearLayout card, SwipePrefs.PressDuration option,
+                                   int title, String hint, int sliderLabel) {
+        Switch enabled = toggle(card, getString(title), option.enabled(this), null);
+        TextView description = text(card, hint, 14, false, theme.muted, 4);
+        LinearLayout controls = row(card, 4);
+        SeekBar slider = new SeekBar(this);
+        styleSlider(slider);
+        slider.setContentDescription(getString(sliderLabel));
+        slider.setMin(option.minMs / option.stepMs);
+        slider.setMax(option.maxMs / option.stepMs);
+        slider.setKeyProgressIncrement(1);
+        slider.setProgress(option.millis(this) / option.stepMs);
+        controls.addView(slider, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView value = pill();
+        value.setMinWidth(dp(76));
+        if (Build.VERSION.SDK_INT >= 30) value.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        controls.addView(value);
+        controls.setVisibility(enabled.isChecked() ? View.VISIBLE : View.GONE);
+        enabled.setOnCheckedChangeListener((v, checked) -> {
+            option.enabled(this, checked);
+            controls.setVisibility(checked ? View.VISIBLE : View.GONE);
+        });
+
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            private boolean dragging;
+            private void save() {
+                int ms = slider.getProgress() * option.stepMs;
+                option.millis(SetupActivity.this, ms);
+                if (option == SwipePrefs.KEY_VIBRATION) KeyVibration.pulse(SetupActivity.this, ms).run();
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) { dragging = true; }
+            @Override public void onStopTrackingTouch(SeekBar bar) {
+                dragging = false;
+                save();
+            }
+            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                showDuration(bar, value, progress * option.stepMs);
+                if (fromUser && !dragging) save();
+            }
+        });
+        showDuration(slider, value, slider.getProgress() * option.stepMs);
+        return description;
+    }
+
+    private void showDuration(SeekBar slider, TextView value, int millis) {
+        String label = getString(R.string.settings_milliseconds, millis);
+        stylePill(value, label, theme.tonalBg, theme.tonalFg);
+        if (Build.VERSION.SDK_INT >= 30) slider.setStateDescription(label);
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
@@ -950,6 +1020,7 @@ public final class SetupActivity extends Activity {
         }
 
         set(swipeStatus, SwipePrefs.enabled(this) ? SwipeStatus.get(this) : getString(R.string.settings_swipe_disabled));
+        set(symbolHoldHint, getString(R.string.settings_symbol_hold_hint, ViewConfiguration.getLongPressTimeout()));
         updateAdaptiveStatusViews();
         updateDictionaryViews();
     }

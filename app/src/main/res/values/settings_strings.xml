@@ -16,6 +16,14 @@
     <string name="settings_space_swipe_language_hint">Быстрый свайп влево или вправо меняет язык. Чтобы двигать курсор, удержите пробел до появления стрелок. Если жест выключен, курсор двигается сразу.</string>
     <string name="cursor_control">Курсор</string>
     <string name="settings_next_word">Подсказки следующего слова</string>
+    <string name="settings_word_personalization">Персонализация слов</string>
+    <string name="settings_word_personalization_hint">Для свайпа и подсказок клавиатура учитывает, какие слова из словарей и их сочетания вы часто набираете, какие подсказки выбираете и какие исправления отменяете. Данные остаются на телефоне. В приватных полях персонализация отключена.</string>
+    <string name="settings_word_reset">Сбросить персонализацию слов</string>
+    <string name="settings_word_reset_title">Сбросить персонализацию слов?</string>
+    <string name="settings_word_reset_body">Клавиатура забудет ваши предпочтения и отмены автокоррекции для обоих языков. Личный словарь и адаптация касаний сохранятся.</string>
+    <string name="settings_word_reset_action">Сбросить</string>
+    <string name="settings_word_reset_failed">Не удалось удалить данные персонализации. Повторите сброс.</string>
+    <string name="settings_word_reset_done">Персонализация слов сброшена.</string>
     <string name="settings_autocorrect">Автокоррекция</string>
     <string name="settings_autocorrect_hint">Исправляет опечатки по координатам касаний и контексту для RU и EN, офлайн. Отмена в одно касание.</string>
     <string name="settings_auto_yo">Восстанавливать «ё»</string>
@@ -57,6 +65,13 @@
     <string name="settings_letter_symbols_hint">Подсказка в углу клавиши. Удержите букву и отпустите или проведите к нужному знаку.</string>
     <string name="settings_prominent_symbols">Сделать доп. символы заметней</string>
     <string name="settings_prominent_symbols_hint">Чуть крупнее и ближе по контрасту к основным буквам.</string>
+    <string name="settings_key_vibration">Виброотклик при нажатии клавиш</string>
+    <string name="settings_key_vibration_hint">Один импульс при касании, даже если удерживать клавишу. Если выключено, остаётся обычный отклик при удержании.</string>
+    <string name="settings_vibration_duration">Длительность вибрации</string>
+    <string name="settings_symbol_hold">Время удержания для символов</string>
+    <string name="settings_symbol_hold_hint">Только для выбора дополнительных символов. По умолчанию действует задержка Android (%1$d мс).</string>
+    <string name="settings_symbol_delay">Задержка появления символов</string>
+    <string name="settings_milliseconds">%1$d мс</string>
     <string name="settings_theme">Тема оформления</string>
     <string name="settings_theme_system">Системная</string>
     <string name="settings_theme_light">Светлая</string>
@@ -86,7 +101,7 @@
     <string name="settings_guide_symbols">Символы</string>
     <string name="settings_guide_symbols_body">Удержите «123», проведите к знаку и отпустите. Кнопка «=\\&lt;» в разделе «123» открывает вторую страницу символов.</string>
     <string name="settings_guide_privacy">Приватность</string>
-    <string name="settings_guide_privacy_body">Интернет нужен только для загрузки модели. Запись и текст не отправляются. В полях пароля микрофон выключен.</string>
+    <string name="settings_guide_privacy_body">Интернет нужен только для загрузки модели. Запись и текст не отправляются. В полях пароля микрофон выключен. Клавиатура хранит статистику персонализации на телефоне отдельно для русского и английского языков. Если выключить персонализацию, клавиатура перестанет собирать и применять статистику. Удалить её можно кнопкой сброса.</string>
 
     <string name="settings_model_ready">Готова</string>
     <string name="settings_model_ready_hint">GigaAM v4 загружена. Диктовка работает без интернета.</string>
