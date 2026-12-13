@@ -14,6 +14,10 @@ import java.util.Locale;
 public final class AutocorrectEngine {
     public static final int CONTEXT_WINDOW = 64;
     public static final int MAX_STRIP_SUGGESTIONS = 3;
+    // Both are below even the unknown-word edit margin. The bonus only breaks
+    // ties between already permitted edits, never changes the margin itself.
+    private static final double REPLACEMENT_BONUS = 0.6;
+    private static final double SUGGESTION_BONUS = 1.0;
     private static final int AUTO_CAPITAL_MIN_PERCENT = 95;
     private static final int SUPPRESSION_CAPACITY = 32;
 
@@ -176,10 +180,22 @@ public final class AutocorrectEngine {
     SuggestionResult suggest(String rawTyped, List<SpatialDecoder.Tap> taps,
                              String leftContext, boolean russian,
                              WordTable personalBase, WordTable personalAdded, boolean autoYo) {
+        return suggest(rawTyped, taps, leftContext, russian, personalBase, personalAdded, autoYo, null);
+    }
+
+    SuggestionResult suggest(String rawTyped, List<SpatialDecoder.Tap> taps,
+                             String leftContext, boolean russian,
+                             WordTable personalBase, WordTable personalAdded, boolean autoYo, WordProfile profile) {
+        return suggest(rawTyped, taps, leftContext, russian, personalBase, personalAdded, autoYo, null, profile);
+    }
+
+    SuggestionResult suggest(String rawTyped, List<SpatialDecoder.Tap> taps, String leftContext,
+                             boolean russian, WordTable personalBase, WordTable personalAdded,
+                             boolean autoYo, List<SpatialDecoder.Tap> baselineTaps, WordProfile profile) {
         BoundaryDecision decision = decideOnBoundary(rawTyped, taps, leftContext, russian,
-            personalBase, personalAdded, autoYo, null);
-        boolean willReplace = decision.replacement != null;
-        return new SuggestionResult(decision.stripSuggestions, willReplace, decision.replacement);
+            personalBase, personalAdded, autoYo, baselineTaps, profile);
+        boolean willReplace = decision.replacement != null && decision.baselineConfirmed;
+        return new SuggestionResult(decision.stripSuggestions, willReplace, willReplace ? decision.replacement : null);
     }
 
     public BoundaryDecision decideOnBoundary(String rawTyped, List<SpatialDecoder.Tap> taps,
@@ -194,6 +210,15 @@ public final class AutocorrectEngine {
                                       WordTable personalBase, WordTable personalAdded,
                                       boolean autoYo,
                                       List<SpatialDecoder.Tap> baselineTapsForAdaptiveTouch) {
+        return decideOnBoundary(rawTyped, taps, leftContext, russian, personalBase, personalAdded,
+            autoYo, baselineTapsForAdaptiveTouch, null);
+    }
+
+    BoundaryDecision decideOnBoundary(String rawTyped, List<SpatialDecoder.Tap> taps,
+                                      String leftContext, boolean russian,
+                                      WordTable personalBase, WordTable personalAdded,
+                                      boolean autoYo, List<SpatialDecoder.Tap> baselineTapsForAdaptiveTouch,
+                                      WordProfile profile) {
         if (rawTyped == null || rawTyped.isEmpty()) {
             return new BoundaryDecision(null, Collections.emptyList(), Collections.emptyList(), false, false);
         }
@@ -212,6 +237,9 @@ public final class AutocorrectEngine {
 
         // 2. Shifted-split check BEFORE camelCase skip ("laterMary" -> "later Mary", "потомМаша" -> "потом Маша").
         String shiftedSplit = TokenPolicy.tryShiftedSplit(rawTyped, model);
+        if (shiftedSplit != null && profile != null && profile.suppressed(rawTyped, shiftedSplit)) {
+            return manualChoice(rawTyped, shiftedSplit);
+        }
         if (shiftedSplit != null && !isSuppressed(rawTyped, shiftedSplit)) {
             List<String> strip = new ArrayList<>(2);
             strip.add(shiftedSplit);
@@ -232,9 +260,11 @@ public final class AutocorrectEngine {
 
         // 4. Single-letter tokens: never spatially replace; handle English "i" -> "I" via capitals table.
         if (lower.length() == 1) {
-            if (!russian && "i".equals(rawTyped)
-                    && model.capitalPercent("i") >= 90
-                    && !isSuppressed("i", "I")) {
+            if (!russian && "i".equals(rawTyped) && model.capitalPercent("i") >= 90) {
+                if (profile != null && profile.suppressed("i", "I")) return manualChoice("i", "I");
+                if (isSuppressed("i", "I")) {
+                    return new BoundaryDecision(null, Collections.emptyList(), Collections.emptyList(), false, false);
+                }
                 List<String> strip = new ArrayList<>(2);
                 strip.add("I");
                 strip.add("i");
@@ -293,22 +323,22 @@ public final class AutocorrectEngine {
             }
         }
 
-        // 8. Check session suppression.
+        // 8. A veto on the default edit keeps the literal. Do not silently substitute a runner-up.
+        if (replacement != null && profile != null && profile.suppressed(rawTyped, replacement)) {
+            return manualChoice(rawTyped, replacement);
+        }
         if (replacement != null && (replacement.equals(rawTyped) || isSuppressed(rawTyped, replacement))) {
             replacement = null;
             usedUnambiguousYo = false;
         }
 
-        // 9. Build up to 3 strip suggestions.
-        List<String> strip = buildStripSuggestions(rawTyped, lower, replacement, sd, model, autoYo, russian);
-
-        // 10. Snapshot retroactive t-1 candidates when literal word is kept.
+        // 9. Snapshot retroactive t-1 candidates when literal word is kept.
         List<RetroactiveRepair.Candidate> retroCandidates = Collections.emptyList();
         if (replacement == null && literalKnown && taps != null && taps.size() == lower.length()) {
             retroCandidates = RetroactiveRepair.snapshotTapCandidates(lower, taps, model);
         }
 
-        // 11. AdaptiveTouch baseline confirmation check.
+        // 10. AdaptiveTouch baseline confirmation check.
         boolean baselineConfirmed = false;
         if (replacement != null) {
             if (baselineTapsForAdaptiveTouch == null || baselineTapsForAdaptiveTouch.isEmpty()) {
@@ -330,7 +360,54 @@ public final class AutocorrectEngine {
             }
         }
 
+        // 11. An alternative needs independent approval from the original taps as well.
+        if (profile != null && baselineConfirmed && !literalKnown && !usedUnambiguousYo
+                && sd != null && chosenLower != null && chosenLower.equals(sd.replacement)) {
+            String preferred = preferredAlternative(sd, profile);
+            if (preferred != null && baselineTapsForAdaptiveTouch != null && !baselineTapsForAdaptiveTouch.isEmpty()) {
+                SpatialDecoder.Decision baseline = decoder.decide(lower, baselineTapsForAdaptiveTouch,
+                    prev2, prev1, trigrams, personalBase, personalAdded, autoYo);
+                if (!preferred.equals(preferredAlternative(baseline, profile))) preferred = null;
+            }
+            if (preferred != null && (!russian || (preferred.equals(sanitizeYoReplacement(preferred, lower, taps, model, autoYo))
+                    && (!autoYo || applyUnambiguousYo(preferred, model) == null)))) {
+                replacement = applyCaseAndCapitals(rawTyped, preferred, model);
+                if (isSuppressed(rawTyped, replacement) || profile.suppressed(rawTyped, replacement)) {
+                    return manualChoice(rawTyped, replacement);
+                }
+            }
+        }
+        List<String> strip = buildStripSuggestions(rawTyped, lower, replacement, sd, model, autoYo, russian, profile);
         return new BoundaryDecision(replacement, strip, retroCandidates, usedUnambiguousYo, baselineConfirmed);
+    }
+
+    private static BoundaryDecision manualChoice(String raw, String rejected) {
+        List<String> strip = new ArrayList<>(2);
+        strip.add(raw);
+        strip.add(rejected);
+        return new BoundaryDecision(null, strip, Collections.emptyList(), false, false);
+    }
+
+    private static String preferredAlternative(SpatialDecoder.Decision decision, WordProfile profile) {
+        if (decision.literalKnown || decision.replacement == null || decision.margin < SpatialDecoder.UNKNOWN_MARGIN
+                || decision.candidates.size() < 2) return null;
+        SpatialDecoder.ScoredCandidate first = decision.candidates.get(0);
+        if (first.isSplit || !first.word.equals(decision.replacement)) return null;
+        String preferred = null;
+        double best = first.totalCost - REPLACEMENT_BONUS * profile.affinity(first.word);
+        for (int i = 1; i < decision.candidates.size(); i++) {
+            SpatialDecoder.ScoredCandidate other = decision.candidates.get(i);
+            if (other.totalCost - first.totalCost >= REPLACEMENT_BONUS) break;
+            if (other.isSplit || other.edits != first.edits || other.word.length() != first.word.length()
+                    || other.spatialCost > first.spatialCost + REPLACEMENT_BONUS
+                    || decision.literalTotal - other.totalCost < SpatialDecoder.UNKNOWN_MARGIN) continue;
+            double cost = other.totalCost - REPLACEMENT_BONUS * profile.affinity(other.word);
+            if (cost < best) {
+                best = cost;
+                preferred = other.word;
+            }
+        }
+        return preferred;
     }
 
     /**
@@ -604,7 +681,7 @@ public final class AutocorrectEngine {
 
     private static List<String> buildStripSuggestions(String rawTyped, String lower, String replacement,
                                                       SpatialDecoder.Decision sd, TypingModel model,
-                                                      boolean autoYo, boolean russian) {
+                                                      boolean autoYo, boolean russian, WordProfile profile) {
         List<String> out = new ArrayList<>(MAX_STRIP_SUGGESTIONS);
         if (replacement != null) {
             addUnique(out, replacement);
@@ -614,6 +691,7 @@ public final class AutocorrectEngine {
         }
 
         if (sd != null) {
+            SpatialDecoder.ScoredCandidate left = null;
             for (int i = 0; i < sd.candidates.size() && out.size() < MAX_STRIP_SUGGESTIONS; i++) {
                 SpatialDecoder.ScoredCandidate sc = sd.candidates.get(i);
                 String w = sc.word;
@@ -627,6 +705,16 @@ public final class AutocorrectEngine {
                 }
                 String cased = applyCaseAndCapitals(rawTyped, w, model);
                 addUnique(out, cased);
+                // Keep the literal and the promised auto-edit pinned. There can only be
+                // two movable slots, both manual options when there is no replacement.
+                if (profile != null && replacement == null) {
+                    if (out.size() == 2 && left == null) left = sc;
+                    if (out.size() == 3 && left != null && !left.isSplit && !sc.isSplit
+                            && sc.totalCost - left.totalCost < SUGGESTION_BONUS
+                                * (profile.affinity(cased) - profile.affinity(out.get(1)))) {
+                        Collections.swap(out, 1, 2);
+                    }
+                }
             }
         }
         return out;

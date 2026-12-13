@@ -99,6 +99,9 @@ public final class GigaKeyboard extends InputMethodService {
     private final Runnable stripRefresh = this::refreshStrip;
     private NextWordLexicon nextWords;
     private boolean nextWordsEnabled;
+    private boolean personalize;
+    private WordProfileStore wordStore;
+    private WordLearning learning;
     private Prediction shownPrediction;
     private int shownCase;
     private static final class Prediction {
@@ -126,6 +129,11 @@ public final class GigaKeyboard extends InputMethodService {
         }
     }
     private SwipeBoard letters;
+    // Only enabled keys receive touch callbacks. SwipeBoard handles space, delete, 123 and overlapping taps.
+    private final View.OnTouchListener keyFeedback = (v, event) -> {
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) letters.vibrateOnPress();
+        return false;
+    };
     private MicKey mic;
     private VoiceIndicator indicator;
     private TextView abortDictation;
@@ -171,6 +179,7 @@ public final class GigaKeyboard extends InputMethodService {
     private LastAutocorrect lastAutocorrect;
     private PrevTapWord prevTapWord;
     private RetroactiveRepair.FinishedWord prevFinished;
+    private WordProfile prevFinishedProfile;
     private InputConnection prevFinishedConnection;
     private EditorInfo prevFinishedEditor;
     private long prevFinishedAt;
@@ -184,12 +193,13 @@ public final class GigaKeyboard extends InputMethodService {
         final ArrayList<SpatialDecoder.Tap> taps = new ArrayList<>();
         final ArrayList<SpatialDecoder.Tap> baselineTaps = new ArrayList<>();
         final ArrayList<Integer> pendingEnds = new ArrayList<>();
-        boolean russian;
+        boolean russian, learnable;
         InputConnection connection;
         EditorInfo editor;
         int startPos = -1, expectedEnd = -1;
 
         void clear() {
+            learnable = false;
             raw.setLength(0);
             taps.clear();
             baselineTaps.clear();
@@ -250,11 +260,11 @@ public final class GigaKeyboard extends InputMethodService {
         final EditorInfo editor;
         final String typed, replaced, ending;
         final int expectedEnd;
-        final boolean ru;
+        final WordProfile profile;
         LastAutocorrect(InputConnection connection, EditorInfo editor, String typed,
-                        String replaced, String ending, int expectedEnd, boolean ru) {
+                        String replaced, String ending, int expectedEnd, WordProfile profile) {
             this.connection = connection; this.editor = editor; this.typed = typed;
-            this.replaced = replaced; this.ending = ending; this.expectedEnd = expectedEnd; this.ru = ru;
+            this.replaced = replaced; this.ending = ending; this.expectedEnd = expectedEnd; this.profile = profile;
         }
     }
     private static final class PrevTapWord {
@@ -265,11 +275,12 @@ public final class GigaKeyboard extends InputMethodService {
         final SpatialDecoder.Tap spaceTap;
         final boolean ru;
         final long atMs;
+        final WordProfile profile;
         PrevTapWord(InputConnection connection, EditorInfo editor, String raw, String leftContextBefore,
-                    List<SpatialDecoder.Tap> taps, SpatialDecoder.Tap spaceTap, boolean ru, long atMs) {
+                    List<SpatialDecoder.Tap> taps, SpatialDecoder.Tap spaceTap, boolean ru, long atMs, WordProfile profile) {
             this.connection = connection; this.editor = editor; this.raw = raw;
             this.leftContextBefore = leftContextBefore; this.taps = new ArrayList<>(taps);
-            this.spaceTap = spaceTap; this.ru = ru; this.atMs = atMs;
+            this.spaceTap = spaceTap; this.ru = ru; this.atMs = atMs; this.profile = profile;
         }
     }
     private static final class LiveRetroUndo {
@@ -277,10 +288,11 @@ public final class GigaKeyboard extends InputMethodService {
         final EditorInfo editor;
         final RetroactiveRepair.UndoUnit unit;
         final int preRetroEnd, expectedEnd;
+        final WordProfile profile;
         LiveRetroUndo(InputConnection connection, EditorInfo editor,
-                      RetroactiveRepair.UndoUnit unit, int preRetroEnd, int expectedEnd) {
+                      RetroactiveRepair.UndoUnit unit, int preRetroEnd, int expectedEnd, WordProfile profile) {
             this.connection = connection; this.editor = editor;
-            this.unit = unit; this.preRetroEnd = preRetroEnd; this.expectedEnd = expectedEnd;
+            this.unit = unit; this.preRetroEnd = preRetroEnd; this.expectedEnd = expectedEnd; this.profile = profile;
         }
     }
     private static final Typeface PROMINENT_HINT_TYPEFACE = Typeface.create("sans-serif-medium", Typeface.NORMAL);
@@ -294,12 +306,25 @@ public final class GigaKeyboard extends InputMethodService {
 
     private final SharedPreferences.OnSharedPreferenceChangeListener swipePrefListener = (prefs, key) -> {
         if (destroyed) return;
+        if (SwipePrefs.KEY_VIBRATION.matches(key) || SwipePrefs.SYMBOL_HOLD.matches(key)) {
+            if (letters != null) letters.syncPressSettings();
+            return;
+        }
         if (SwipePrefs.CLIPBOARD_SINCE.equals(key) || SwipePrefs.CLIPBOARD_HOURS.equals(key)) {
             configureClipboard(getCurrentInputEditorInfo());
             return;
         }
         if (SwipePrefs.THEME_MODE.equals(key)) {
             applyTheme();
+            return;
+        }
+        if (SwipePrefs.WORD_PERSONALIZATION.equals(key)) {
+            personalize = SwipePrefs.wordPersonalization(this);
+            if (personalize) {
+                wordStore.warm();
+                if (canOffer(getCurrentInputEditorInfo())) warmTypingModel(russian);
+            } else wordStore.flush();
+            wordProfileChanged();
             return;
         }
         if (SwipePrefs.NEXT_WORD_SUGGESTIONS.equals(key)) {
@@ -327,6 +352,7 @@ public final class GigaKeyboard extends InputMethodService {
         if (destroyed) return;
         if (pendingSwipe!=0) { ++editGeneration; pendingSwipe=0; requestStripRefresh(); }
         warmSwipePersonal();
+        if (personalize) requestStripRefresh();
         if (offer!=null) renderOffer();
         else if (currentChoices!=null) clearChoices();
     };
@@ -340,6 +366,11 @@ public final class GigaKeyboard extends InputMethodService {
         configureNavigationBar();
         SwipeStatus.debug=(getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0;
         nextWordsEnabled=SwipePrefs.nextWordSuggestions(this);
+        wordStore = WordProfileStore.get(this);
+        learning = new WordLearning(wordStore);
+        wordStore.onChange = this::wordProfileChanged;
+        personalize = SwipePrefs.wordPersonalization(this);
+        if (personalize) wordStore.warm();
         syncAutocorrectPrefs();
         SwipePrefs.prefs(this).registerOnSharedPreferenceChangeListener(swipePrefListener);
         PersonalDictionary.warm(this);
@@ -448,6 +479,7 @@ public final class GigaKeyboard extends InputMethodService {
             tv.setGravity(Gravity.CENTER); tv.setSingleLine();
         }
         b.setClickable(true); b.setFocusable(true);
+        if (row != candidateBar && !(b instanceof MicKey)) b.setOnTouchListener(keyFeedback);
         if (description != null) b.setContentDescription(description);
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(background); shape.setCornerRadius(dp(8));
@@ -595,6 +627,8 @@ public final class GigaKeyboard extends InputMethodService {
                 if(canOffer(getCurrentInputEditorInfo())) { warmLexicon(russian); warmTypingModel(russian); }
                 updateCaps(); drawKeys(); });
         language.setOnLongClickListener(v -> {
+            // Android supplies its own long-click feedback on the language button.
+            v.setHapticFeedbackEnabled(letters.isHapticFeedbackEnabled());
             getSystemService(InputMethodManager.class).showInputMethodPicker(); return true;
         });
         boolean prominentCommaHint = letterSymbols && prominentLetterSymbols;
@@ -612,6 +646,7 @@ public final class GigaKeyboard extends InputMethodService {
         mic.setOnTouchListener((v, event) -> {
             int a = event.getActionMasked();
             if (a == MotionEvent.ACTION_DOWN) {
+                letters.vibrateOnPress();
                 v.setPressed(true);
                 MicGesture.State state = decoding ? MicGesture.State.DECODING :
                     active != null ? MicGesture.State.RECORDING : MicGesture.State.IDLE;
@@ -769,6 +804,62 @@ public final class GigaKeyboard extends InputMethodService {
         rebuildKeyGrids();
     }
 
+    private void wordProfileChanged() {
+        learning.clear();
+        tapBuffer.learnable = false;
+        prevFinishedProfile = null;
+        prevTapWord = null;
+        // A reset or pause invalidates in-flight choices from the old profile.
+        if (!personalize || wordStore.profile(russian) == null) {
+            editGeneration++;
+            pendingSwipe = 0;
+            if (tapSuggestions != null || currentChoices != null || strip == Strip.FALLBACK) clearStrip();
+            tapSuggestions = null;
+            currentChoices = null;
+        }
+        requestStripRefresh();
+    }
+
+    private WordProfile profile(EditorInfo e) {
+        if (!personalize || !canOffer(e) || (e.imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
+                || (e.inputType & InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) != 0 || addressField(e)) return null;
+        return wordStore.profile(russian);
+    }
+
+    private void stageWord(InputConnection c, EditorInfo e, String word, String ending, int end,
+                           int weight, String rejected, String typed) {
+        WordProfile profile = profile(e);
+        if (profile == null) return;
+        if (typed != null && !typed.equals(word) && word.contains(" ")) {
+            // Choosing a split explicitly can undo a prior veto. Do not rank it as a single word.
+            learning.clear();
+            learning.stage(profile, c, word, ending, end, 0, null, typed);
+            return;
+        }
+        TypingModel model = autocorrect.model(russian);
+        Lexicon lexicon = builtIn.get(russian ? 0 : 1);
+        String low = word.toLowerCase(Locale.ROOT);
+        PersonalDictionary.LangLexicon custom = PersonalDictionary.wordsIfLoaded(russian);
+        if (model == null || model.isBlocked(low) || TokenPolicy.shouldSkipToken(word, "")
+                || low.length() > WordLexicon.MAX || !isScriptLetter(low.charAt(0), russian)
+                || !(model.isKnownWord(low) || (lexicon != null && lexicon.words.contains(low))
+                    || (custom != null && custom.contains(low)))) {
+            learning.clear();
+            return;
+        }
+        learning.stage(profile, c, word, ending, end, weight, rejected, typed);
+    }
+
+    private void rememberUndo(EditorInfo editor, String typed, String replaced, WordProfile source) {
+        learning.clear();
+        autocorrect.suppress(typed, replaced);
+        WordProfile profile = profile(editor);
+        if (profile != null && profile == source) {
+            profile.reject(typed, replaced);
+            wordStore.changed();
+        }
+    }
+
     private boolean canAdapt(EditorInfo editor) {
         return adaptiveTouchEnabled && canOffer(editor);
     }
@@ -851,6 +942,7 @@ public final class GigaKeyboard extends InputMethodService {
                 TypingAssets.Bundle bundle = TypingAssets.load(this, ru);
                 if (ru) autocorrect.setRussianModel(bundle.model, bundle.trigrams);
                 else autocorrect.setEnglishModel(bundle.model, bundle.trigrams);
+                ui.post(() -> { if (personalize) requestStripRefresh(); });
             } catch (java.io.IOException | RuntimeException ignored) {
                 ui.post(() -> typingModelRequested[i] = false);
             }
@@ -921,6 +1013,7 @@ public final class GigaKeyboard extends InputMethodService {
         lastAutocorrect = null;
         liveRetroUndo = null;
         if (clearPrev) {
+            learning.clear();
             prevTapWord = null;
             prevFinished = null;
             prevFinishedConnection = null;
@@ -1057,7 +1150,11 @@ public final class GigaKeyboard extends InputMethodService {
         int len = s.length();
         if (len == 0 || s.charAt(len - 1) != ch) return -1;
         if (len == 1) return 0;
-        if (!isAttachedLeft(s, len - 1)) return 0;
+        if (!isAttachedLeft(s, len - 1)) {
+            if (tapBuffer.learnable && TokenPolicy.hasTechnicalPrecedingContext(s.substring(0, len - 1)))
+                tapBuffer.learnable = false;
+            return 0;
+        }
         if (!autocorrect.isReady(russian)) return -1;
 
         int wordStart = len - 1;
@@ -1100,7 +1197,11 @@ public final class GigaKeyboard extends InputMethodService {
         }
         boolean hydratedPrefix = false;
         if (tapBuffer.isEmpty()) {
+            tapBuffer.learnable = profile(e) != null && endAfterCommit > 0;
             int status = hydrateTapBufferPrefix(c, ch, endAfterCommit);
+            if (status != 0) tapBuffer.learnable = false;
+            if (tapBuffer.learnable) learning.confirm(profile(e), c, String.valueOf(ch));
+            else learning.clear();
             if (status < 0) {
                 tapBuffer.clear();
                 return;
@@ -1196,8 +1297,12 @@ public final class GigaKeyboard extends InputMethodService {
         final WordTable pBase = personal != null ? personal.base : WordTable.EMPTY;
         final WordTable pAdded = personal != null ? personal.added : WordTable.EMPTY;
 
+        WordProfile profile = profile(e);
+        List<SpatialDecoder.Tap> baseline = profile != null && adaptiveTouchEnabled && effectiveKeyGrid != baselineKeyGrid
+            ? new ArrayList<>(tapBuffer.baselineTaps) : null;
         swipeWorker.execute(() -> {
-            AutocorrectEngine.SuggestionResult res = autocorrect.suggest(raw, tapsCopy, leftContext, ru, pBase, pAdded, autoYo);
+            AutocorrectEngine.SuggestionResult res = autocorrect.suggest(raw, tapsCopy, leftContext, ru,
+                pBase, pAdded, autoYo, baseline, profile);
             ui.post(() -> {
                 if (destroyed || gen != editGeneration || c != getCurrentInputConnection()
                         || e != getCurrentInputEditorInfo() || !isInputViewShown() || symbols) return;
@@ -1275,6 +1380,7 @@ public final class GigaKeyboard extends InputMethodService {
             clearChoices();
             return;
         }
+        boolean learnable = tapBuffer.learnable;
         clearAutocorrectTransient(false);
         edited();
         int end;
@@ -1285,6 +1391,8 @@ public final class GigaKeyboard extends InputMethodService {
         if (end >= 0) {
             autoSpaceTarget = c;
             expectedAutoSpaceCursor = end;
+            if (learnable) stageWord(c, e, chosen, " ", end, WordProfile.PICKED, null,
+                chosen.equals(ts.raw) ? null : ts.raw);
             if (adaptiveTouchEnabled && currentTouchPlane != null) {
                 adaptiveLabels.onSuggestionPicked(currentTouchPlane, chosen, SystemClock.uptimeMillis());
             }
@@ -1330,7 +1438,7 @@ public final class GigaKeyboard extends InputMethodService {
             // The undo already handled this key. Never delete another character on failure.
             if (EditorEdit.replaceSuffix(c, suffix, restored) < 0) return true;
         } finally { c.endBatchEdit(); }
-        autocorrect.suppress(ac.typed, ac.replaced);
+        rememberUndo(e, ac.typed, ac.replaced, ac.profile);
         if (adaptiveTouchEnabled && currentTouchPlane != null) {
             adaptiveLabels.onWordKeptLiteral(currentTouchPlane, ac.typed, SystemClock.uptimeMillis());
         }
@@ -1375,7 +1483,7 @@ public final class GigaKeyboard extends InputMethodService {
         try {
             if (EditorEdit.replaceSuffix(c, repairedFull, originalFull) < 0) return true;
         } finally { c.endBatchEdit(); }
-        autocorrect.suppress(ru.unit.originalPrev, ru.unit.repairedPrev);
+        rememberUndo(e, ru.unit.originalPrev, ru.unit.repairedPrev, ru.profile);
         refreshCaps();
         return true;
     }
@@ -1401,10 +1509,12 @@ public final class GigaKeyboard extends InputMethodService {
         WordTable pBase = personal != null ? personal.base : WordTable.EMPTY;
         WordTable pAdded = personal != null ? personal.added : WordTable.EMPTY;
 
+        WordProfile profile = profile(e);
+        boolean learnable = tapBuffer.learnable;
         boolean useAdaptiveBaseline = adaptiveTouchEnabled && effectiveKeyGrid != baselineKeyGrid;
         AutocorrectEngine.BoundaryDecision decision = autocorrect.decideOnBoundary(
             raw, taps, leftContext, ru, pBase, pAdded, autoYoEnabled,
-            useAdaptiveBaseline ? baseTaps : null);
+            useAdaptiveBaseline ? baseTaps : null, profile);
 
         String replacement = (decision.replacement != null && decision.baselineConfirmed) ? decision.replacement : null;
 
@@ -1416,6 +1526,7 @@ public final class GigaKeyboard extends InputMethodService {
                 && prevTap.spaceTap != null && leftContext.endsWith(prevTap.raw + " ")) {
             merged = autocorrect.tryMergeOnSpace(prevTap.raw, prevTap.taps, prevTap.spaceTap, 0.0,
                 raw, taps, prevTap.leftContextBefore, ru, pBase, pAdded);
+            if (merged != null && profile != null && profile.suppressed(prevTap.raw + " " + raw, merged)) merged = null;
         }
 
         String ending = boundary;
@@ -1480,7 +1591,7 @@ public final class GigaKeyboard extends InputMethodService {
             spaceTapObj = autocorrect.scoreTap(ru, baselineKeyGrid, tmpTapXY[0], tmpTapXY[1], false);
         }
         prevTapWord = (isSpace && !didReplace && spaceTapObj != null)
-            ? new PrevTapWord(c, e, raw, leftContext, taps, spaceTapObj, ru, now)
+            ? new PrevTapWord(c, e, raw, leftContext, taps, spaceTapObj, ru, now, learnable ? profile : null)
             : null;
 
         // Notify AdaptiveTouch labels
@@ -1499,6 +1610,10 @@ public final class GigaKeyboard extends InputMethodService {
             appliedRetro = maybeApplyRetroactiveRepair(c, e, committedWord, ending, ru, now, endAfter);
         }
 
+        if (learnable && !didReplace && !appliedRetro && endAfter >= 0)
+            stageWord(c, e, raw, ending, endAfter, WordProfile.TYPED, null, null);
+        else learning.clear();
+
         // Snapshot this committed word for potential retroactive repair when the NEXT word completes
         TypingModel tm = autocorrect.model(ru);
         if (retroactiveEnabled && isSpace && !didReplace && !appliedRetro && tm != null && !decision.retroCandidates.isEmpty()) {
@@ -1509,6 +1624,7 @@ public final class GigaKeyboard extends InputMethodService {
                 int p2 = pTwo[0] == null ? -1 : tm.indexOf(pTwo[0]);
                 int p1 = pTwo[1] == null ? -1 : tm.indexOf(pTwo[1]);
                 long ep = autocorrect.state(ru).selectionEpoch();
+                prevFinishedProfile = learnable ? profile : null;
                 prevFinished = new RetroactiveRepair.FinishedWord(committedWord, low, wIdx, p2, p1,
                     ending, false, ru, decision.retroCandidates, ep);
                 prevFinishedConnection = c;
@@ -1523,7 +1639,9 @@ public final class GigaKeyboard extends InputMethodService {
         }
 
         if (didReplace) {
-            lastAutocorrect = new LastAutocorrect(c, e, literal, committedWord, ending, endAfter, ru);
+            boolean ownEdit = learnable && (merged == null || prevTap.profile == profile);
+            lastAutocorrect = new LastAutocorrect(c, e, literal, committedWord, ending, endAfter,
+                ownEdit ? profile : null);
             renderAutocorrectRevert(lastAutocorrect);
         } else if (appliedRetro && liveRetroUndo != null) {
             renderRetroUndo(liveRetroUndo);
@@ -1555,7 +1673,8 @@ public final class GigaKeyboard extends InputMethodService {
             return false;
         }
         String repairedPrev = autocorrect.checkRetroactive(prev, curWord, ru, autoYoEnabled);
-        if (repairedPrev == null) return false;
+        WordProfile profile = profile(e);
+        if (repairedPrev == null || (profile != null && profile.suppressed(prev.original, repairedPrev))) return false;
 
         CharSequence before = c.getTextBeforeCursor(span + 2, 0);
         if (before == null || !RetroactiveRepair.validatePreFlight(before.toString(), prev, curWord, prev.separator, sep2)) {
@@ -1578,7 +1697,7 @@ public final class GigaKeyboard extends InputMethodService {
 
         RetroactiveRepair.UndoUnit unit = new RetroactiveRepair.UndoUnit(
             prev.original, repairedPrev, prev.separator, curWord, sep2, prev.selectionEpoch, ru);
-        liveRetroUndo = new LiveRetroUndo(c, e, unit, endAfterCur, newEnd);
+        liveRetroUndo = new LiveRetroUndo(c, e, unit, endAfterCur, newEnd, prevFinishedProfile);
         return true;
     }
 
@@ -1591,6 +1710,9 @@ public final class GigaKeyboard extends InputMethodService {
         if (autocorrectEnabled && canOffer(e) && !tapBuffer.isEmpty() && unselected(c) && autocorrect.isReady(russian)) {
             if (commitAutocorrectedBoundary(c, e, " ", true)) return;
         }
+        String typed = tapBuffer.learnable && !tapBuffer.isEmpty() && tapBuffer.connection == c
+            && tapBuffer.editor == e ? tapBuffer.raw.toString() : null;
+        int typedEnd = tapBuffer.expectedEnd;
         clearAutocorrectTransient(false);
         boolean keep=offer!=null && offer.target==c && !offer.spaced;
         ++editGeneration; pendingSwipe = 0; shiftLatch.typed(); clearChoices();
@@ -1605,6 +1727,7 @@ public final class GigaKeyboard extends InputMethodService {
         if (canTypeSmart(e) && c == lastSpaceTarget && now - lastSpaceTime <= 430 && unselected(c)
             && SpaceRule.canPunctuate(c.getTextBeforeCursor(2, 0))) {
             clearSpace();
+            learning.clear();
             c.beginBatchEdit();
             try {
                 if (c.deleteSurroundingText(1, 0)) c.commitText(". ", 1);
@@ -1615,6 +1738,8 @@ public final class GigaKeyboard extends InputMethodService {
             boolean allow = canTypeSmart(e) && unselected(c);
             if (c.commitText(" ", 1) && allow) {
                 lastSpaceTarget = c; lastSpaceTime = now; expectedSpaceCursor = after;
+                if (typed != null) stageWord(c, e, typed, " ", typedEnd + 1, WordProfile.TYPED, null, null);
+                else learning.clear();
             } else clearSpace();
         }
         refreshCaps();
@@ -1658,6 +1783,7 @@ public final class GigaKeyboard extends InputMethodService {
             ui.post(() -> {
                 reading[i]=false;
                 if(!destroyed && builtIn.get(i)!=null && offer!=null && offer.ru==ru) renderOffer();
+                if (personalize) requestStripRefresh();
             });
         });
     }
@@ -1735,6 +1861,7 @@ public final class GigaKeyboard extends InputMethodService {
         final String lang=ru ? "RU" : "EN";
         final int samples=trace.size();
         final boolean allowPersonal=canOffer(editor);
+        final WordProfile profile = profile(editor);
         final PersonalDictionary.LangLexicon loadedPersonal=allowPersonal
             ? PersonalDictionary.wordsIfLoaded(ru)
             : PersonalDictionary.LangLexicon.EMPTY;
@@ -1764,7 +1891,7 @@ public final class GigaKeyboard extends InputMethodService {
             // A prepared dictionary is a bounded in-memory operation. Commit in this input turn
             // before Android can deliver a selection callback from another touch.
             finishSwipe(ticket,target,editor,lang,samples,
-                warm.decoder.rankWithContext(decodeTrace,loadedPersonal.base,loadedPersonal.added,tm,tri,prev2Idx,prev1Idx),
+                warm.decoder.rankWithContext(decodeTrace,loadedPersonal.base,loadedPersonal.added,tm,tri,prev2Idx,prev1Idx,profile),
                 false,capital,allCaps,ru,prev2Idx,prev1Idx,rawTrace,swipePlane,swipeScale);
             return;
         }
@@ -1777,7 +1904,7 @@ public final class GigaKeyboard extends InputMethodService {
                     : PersonalDictionary.LangLexicon.EMPTY;
                 SwipeDecoder dec=decoder(ru,layout,centers);
                 dec.prepare(saved.base,saved.added);
-                match=dec.rankWithContext(decodeTrace,saved.base,saved.added,tm,tri,prev2Idx,prev1Idx);
+                match=dec.rankWithContext(decodeTrace,saved.base,saved.added,tm,tri,prev2Idx,prev1Idx,profile);
             }
             catch(java.io.IOException ex) { loadFailed=true; }
             final SwipeDecoder.Result candidate=match; final boolean error=loadFailed;
@@ -1853,6 +1980,7 @@ public final class GigaKeyboard extends InputMethodService {
                         low, result.runnerUps, result.runnerUpDeltas, tm);
                     if (!rc.isEmpty()) {
                         long ep = autocorrect.state(ru).selectionEpoch();
+                        prevFinishedProfile = profile(editor);
                         prevFinished = new RetroactiveRepair.FinishedWord(word, low, wIdx, prev2Idx, prev1Idx,
                             " ", false, ru, rc, ep);
                         prevFinishedConnection = target;
@@ -1864,6 +1992,9 @@ public final class GigaKeyboard extends InputMethodService {
             } else if (!retroApplied) {
                 prevFinished = null;
             }
+            // The automatic primary may supply context but never votes for itself.
+            if (prefix.isEmpty() && !retroApplied) stageWord(target, editor, word, " ", pos, 0, null, null);
+            else learning.clear();
             showChoices(new SwipeChoices(target,editor,words,pos<0 ? -1 : pos-word.length()-1,pos), appliedUndo);
         } else {
             SwipeStatus.set(this,R.string.settings_swipe_rejected,language,samples);
@@ -2006,7 +2137,7 @@ public final class GigaKeyboard extends InputMethodService {
         String[] words=prediction==null ? null : prediction.words;
         String[] previous=shownPrediction==null ? null : shownPrediction.words;
         int casing=shiftLatch.locked() ? 2 : shift ? 1 : 0;
-        if(strip==Strip.FALLBACK && paste==pasteShown && words==previous && (words==null || casing==shownCase)) {
+        if(strip==Strip.FALLBACK && paste==pasteShown && Arrays.equals(words,previous) && (words==null || casing==shownCase)) {
             shownPrediction=prediction;
             return;
         }
@@ -2026,6 +2157,18 @@ public final class GigaKeyboard extends InputMethodService {
         if(paste) chip("Вставить","Вставить из буфера",false,() -> pasteClipboard(target,editor));
         if(single) placeholder();
     }
+    private String[] continuations(CharSequence before, int end, boolean fieldStart) {
+        WordProfile profile = profile(getCurrentInputEditorInfo());
+        Lexicon lexicon = builtIn.get(russian ? 0 : 1);
+        TypingModel model = autocorrect.model(russian);
+        if (profile == null || lexicon == null || model == null)
+            return nextWords.following(before, end, fieldStart, russian);
+        PersonalDictionary.LangLexicon custom = PersonalDictionary.wordsIfLoaded(russian);
+        if (custom == null) custom = PersonalDictionary.LangLexicon.EMPTY;
+        return nextWords.following(before, end, fieldStart, russian, profile, model,
+            lexicon.words, custom.base, custom.added);
+    }
+
     private Prediction predictionAt(InputConnection target) {
         if(!nextWordsEnabled || symbols || nextWords==null) return null;
         if(Build.VERSION.SDK_INT>=31) {
@@ -2034,13 +2177,13 @@ public final class GigaKeyboard extends InputMethodService {
             int end=surrounding.getSelectionEnd();
             CharSequence text=surrounding.getText();
             int position=surrounding.getOffset()<0 ? cursor : surrounding.getOffset()+end;
-            return prediction(nextWords.following(text,end,surrounding.getOffset()==0,russian),position,
+            return prediction(continuations(text,end,surrounding.getOffset()==0),position,
                 end==text.length() ? -1 : text.charAt(end));
         }
         if(cursor<0) return null;
         CharSequence before=target.getTextBeforeCursor(NextWordLexicon.CONTEXT,0);
         if(before==null) return null;
-        String[] words=nextWords.following(before,before.length(),before.length()<NextWordLexicon.CONTEXT,russian);
+        String[] words=continuations(before,before.length(),before.length()<NextWordLexicon.CONTEXT);
         if(words==null || !unselected(target)) return null;
         CharSequence after=target.getTextAfterCursor(1,0);
         return after==null ? null : prediction(words,cursor,after.length()==0 ? -1 : after.charAt(0));
@@ -2057,9 +2200,9 @@ public final class GigaKeyboard extends InputMethodService {
     }
     private void chooseNextWord(InputConnection target,EditorInfo editor,String[] words,String word,int casing) {
         Prediction shown=shownPrediction;
-        if(shown==null || shown.words!=words || shownCase!=casing || !fallbackStillCurrent(target,editor)) return;
+        if(shown==null || !Arrays.equals(shown.words,words) || shownCase!=casing || !fallbackStillCurrent(target,editor)) return;
         Prediction live=predictionAt(target);
-        if(live==null || live.words!=words || live.position!=shown.position || live.following!=shown.following) {
+        if(live==null || !Arrays.equals(live.words,words) || live.position!=shown.position || live.following!=shown.following) {
             requestStripRefresh();
             return;
         }
@@ -2070,7 +2213,8 @@ public final class GigaKeyboard extends InputMethodService {
         if(target.commitText(text,advance) && append) {
             autoSpaceTarget=target;
             expectedAutoSpaceCursor=live.position+text.length();
-        }
+            stageWord(target, editor, word, " ", expectedAutoSpaceCursor, WordProfile.PICKED, null, null);
+        } else learning.clear();
         if (canAdapt(editor) && currentTouchPlane != null && adaptiveSwipeLabels.hasPending()
                 && adaptiveSwipeLabels.confirmPending(currentTouchPlane, SystemClock.uptimeMillis())) {
             flushAdaptiveStore();
@@ -2224,6 +2368,9 @@ public final class GigaKeyboard extends InputMethodService {
                 } else c.setSelection(end,end);
             }
         } finally { c.endBatchEdit(); }
+        if (replaced) stageWord(c, choices.editor, choices.words[index], " ", start + replacement.length(),
+            WordProfile.ALTERNATIVE, choices.words[0], null);
+        else learning.clear();
         if (replaced && canAdapt(choices.editor) && currentTouchPlane != null) {
             if (adaptiveSwipeLabels.onAlternativePicked(currentTouchPlane, choices.words[index], SystemClock.uptimeMillis())) {
                 flushAdaptiveStore();
@@ -2257,6 +2404,7 @@ public final class GigaKeyboard extends InputMethodService {
         deleteOne();
     }
     private boolean deleteOne() {
+        learning.clear();
         InputConnection c = getCurrentInputConnection();
         EditorInfo e = getCurrentInputEditorInfo();
         boolean hadActiveTap = c != null && !symbols && !tapBuffer.isEmpty()
@@ -2366,7 +2514,7 @@ public final class GigaKeyboard extends InputMethodService {
             && v != InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD;
     }
     private static boolean canTypeSmart(EditorInfo e) {
-        // No learning or saved history: incognito/no-personalized-learning is safe for local swipe.
+        // Local swipe remains available in incognito. Personal data requires stricter checks.
         return e != null && allowsVoice(e.inputType);
     }
     private boolean canDictate(EditorInfo e) {
@@ -2438,6 +2586,8 @@ public final class GigaKeyboard extends InputMethodService {
     }
     private boolean commitDictation(InputConnection c, String transcript) {
         EditorInfo editor = getCurrentInputEditorInfo();
+        learning.clear();
+        tapBuffer.learnable = false;
         EditorEdit.Insertion inserted = EditorEdit.insertDictation(c, transcript);
         if (inserted == null) return false;
         adaptiveSwipeLabels.clear();
@@ -2499,7 +2649,7 @@ public final class GigaKeyboard extends InputMethodService {
         if(canOffer(info)) {
             warmNextWords();
             warmLexicon(russian);
-            if (autocorrectEnabled || swipeEnabled) warmTypingModel(russian);
+            if (autocorrectEnabled || swipeEnabled || personalize) warmTypingModel(russian);
             if (adaptiveTouchEnabled) {
                 adaptiveModel.startSession();
                 adaptiveSwipeModel.startSession();
@@ -2512,6 +2662,7 @@ public final class GigaKeyboard extends InputMethodService {
                                             int candidatesStart, int candidatesEnd) {
         super.onUpdateSelection(oldStart, oldEnd, newStart, newEnd, candidatesStart, candidatesEnd);
         cursor = newStart == newEnd ? newStart : -1;
+        learning.selection(cursor);
         if (adaptiveTouchEnabled) updateAdaptiveSelection(oldStart,oldEnd,newStart,newEnd);
         if(offer!=null && (cursor<0 || !stillCurrent(offer))) clearChoices();
         boolean isPreRetroEcho = liveRetroUndo != null && liveRetroUndo.preRetroEnd >= 0
@@ -2568,24 +2719,29 @@ public final class GigaKeyboard extends InputMethodService {
     @Override public void onFinishInputView(boolean finishingInput) {
         clearAutocorrectTransient(true);
         flushAdaptiveStore();
+        wordStore.flush();
         stopStrip(); cancelHeldKeys(); edited(); detach(); super.onFinishInputView(finishingInput);
     }
     @Override public void onFinishInput() {
         clearAutocorrectTransient(true);
         flushAdaptiveStore();
+        wordStore.flush();
         stopStrip(); cancelHeldKeys(); edited(); detach(); super.onFinishInput();
         if (!destroyed) configureClipboard(null);
     }
     @Override public void onWindowHidden() {
         clearAutocorrectTransient(true);
         flushAdaptiveStore();
+        wordStore.flush();
         stopStrip(); cancelHeldKeys(); edited(); detach(); super.onWindowHidden();
     }
     @Override public void onDestroy() {
         destroyed = true;
+        wordStore.onChange = null;
         clipboard.stop();
         clearAutocorrectTransient(true);
         flushAdaptiveStore();
+        wordStore.flush();
         stopStrip();
         cancelHeldKeys();
         SwipePrefs.prefs(this).unregisterOnSharedPreferenceChangeListener(swipePrefListener);

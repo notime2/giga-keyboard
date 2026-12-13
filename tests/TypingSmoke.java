@@ -6,7 +6,7 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 
 public final class TypingSmoke {
-    private static Map<Character, SwipeDecoder.Point> geometry(boolean russian) {
+    static Map<Character, SwipeDecoder.Point> geometry(boolean russian) {
         String[] rows = russian ? new String[]{"йцукенгшщзхъ","фывапролджэ","ячсмитьбю"}
             : new String[]{"qwertyuiop","asdfghjkl","zxcvbnm"};
         HashMap<Character, SwipeDecoder.Point> result = new HashMap<>();
@@ -18,7 +18,7 @@ public final class TypingSmoke {
         }
         return result;
     }
-    private static List<SwipeDecoder.Point> trace(String word, Map<Character, SwipeDecoder.Point> keys, boolean noisy) {
+    static List<SwipeDecoder.Point> trace(String word, Map<Character, SwipeDecoder.Point> keys, boolean noisy) {
         ArrayList<SwipeDecoder.Point> points = new ArrayList<>();
         Random noise = new Random(42);
         SwipeDecoder.Point last = null;
@@ -134,7 +134,7 @@ public final class TypingSmoke {
         System.out.println("Clipboard: all retention periods, expiry, recopy, limit, clear, pins and delete passed");
     }
 
-    public static void main(String[] args) throws IOException {
+    public static void main(String[] args) throws Exception {
         checkClipboard();
         for (boolean ru : new boolean[]{true,false}) {
             Map<Character, SwipeDecoder.Point> keys = geometry(ru);
@@ -308,6 +308,9 @@ public final class TypingSmoke {
         checkNextWords(Path.of(args[0], "next-words.bin"), Path.of(args[1]));
         if (args.length >= 3 && Files.isDirectory(Path.of(args[2]))) {
             checkTypingAutocorrect(Path.of(args[2]), Path.of(args[0]));
+            WordProfileTest.run();
+            PersonalSwipeTest.run(Path.of(args[0]), Path.of(args[2]));
+            PersonalCorrectionTest.run(Path.of(args[0]), Path.of(args[2]));
         }
         checkAdaptiveTouch();
         checkAdaptiveSwipe();
@@ -433,7 +436,7 @@ public final class TypingSmoke {
         System.out.println("Next-word table: " + count + " parity cases, " + shown + " with suggestions, edge cases passed");
     }
 
-    private static SpatialDecoder.KeyGrid buildGrid(boolean russian) {
+    static SpatialDecoder.KeyGrid buildGrid(boolean russian) {
         String[] rows = russian
             ? new String[]{"йцукенгшщзхъ", "фывапролджэ", "ячсмитьбю"}
             : new String[]{"qwertyuiop", "asdfghjkl", "zxcvbnm"};
@@ -456,7 +459,7 @@ public final class TypingSmoke {
         return new SpatialDecoder.KeyGrid(map, pitchX, rowStep, space, maxY);
     }
 
-    private static List<SpatialDecoder.Tap> centerTaps(String raw, SpatialDecoder.KeyGrid grid,
+    static List<SpatialDecoder.Tap> centerTaps(String raw, SpatialDecoder.KeyGrid grid,
                                                        AutocorrectEngine eng, boolean ru, boolean autoYo) {
         List<SpatialDecoder.Tap> out = new ArrayList<>(raw.length());
         for (int i = 0; i < raw.length(); i++) {
@@ -471,7 +474,7 @@ public final class TypingSmoke {
         return out;
     }
 
-    private static TypingModel loadTypingModel(Path dir, boolean ru) throws IOException {
+    static TypingModel loadTypingModel(Path dir, boolean ru) throws IOException {
         String lang = ru ? "ru" : "en";
         TypingModel base = TypingModel.fromPath(dir.resolve(lang + ".hextm"));
         CompactValidWords valid = CompactValidWords.fromPath(dir.resolve(lang + ".validb"));

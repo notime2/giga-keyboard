@@ -5,6 +5,7 @@ import android.app.Instrumentation;
 import android.app.UiAutomation;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
 import android.os.PersistableBundle;
 import android.os.SystemClock;
 import android.graphics.Rect;
@@ -21,20 +22,24 @@ import android.view.accessibility.AccessibilityWindowInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.util.ArrayList;
 import java.util.List;
 
 public final class ImeFlowTest extends Instrumentation {
     private static final String PASTE = "Вставить из буфера", NEXT_WORD = "Следующее слово: ";
     private static final String[] CLIP_SETTINGS = {"История буфера обмена", "Clipboard history"};
     private static final String[] CLIP_OPEN = {"Буфер обмена", "Clipboard"};
+    private static final String[] KEY_VIBRATION = {"Виброотклик при нажатии клавиш", "Vibrate on keypress"};
     private boolean clipboardSuite;
     private UiAutomation ui;
     private FixtureActivity app;
     private boolean holds, symbols, choices, comma, suggestions, autocorrect, learning;
-    private boolean overlap, spaceLanguage, filters, dictationEdits;
+    private boolean overlap, spaceLanguage, filters, dictationEdits, personalization, keyPress, keyVibration;
     private boolean nextWordsOff;
     private String acMode;
     private EditText field;
@@ -47,8 +52,11 @@ public final class ImeFlowTest extends Instrumentation {
         clipboardSuite=args!=null && "clipboard".equals(args.getString("suite"));
         autocorrect=args!=null && "autocorrect".equals(args.getString("suite"));
         learning=args!=null && "learning".equals(args.getString("suite"));
+        personalization=args!=null && "personalization".equals(args.getString("suite"));
         overlap=args!=null && "overlap".equals(args.getString("suite"));
         spaceLanguage=args!=null && "space-language".equals(args.getString("suite"));
+        keyPress=args!=null && "key-press".equals(args.getString("suite"));
+        keyVibration=args!=null && "key-vibration".equals(args.getString("suite"));
         filters=args!=null && "filters".equals(args.getString("suite"));
         dictationEdits=args!=null && "dictation-edits".equals(args.getString("suite"));
         acMode=args!=null && args.getString("mode")!=null ? args.getString("mode") : "on";
@@ -73,6 +81,22 @@ public final class ImeFlowTest extends Instrumentation {
                 });
                 if(failure[0]!=null) throw new AssertionError(failure[0]);
                 out.putString("stream","\nPASS: dictation ranges, both selection directions, moved cursor and truncated input.\n");
+                finish(-1,out); return;
+            }
+            if(keyVibration) {
+                try {
+                    setSetupSwitch(true,KEY_VIBRATION);
+                    checkHoldVibrations(true);
+                } finally {
+                    setSetupSwitch(false,KEY_VIBRATION);
+                }
+                checkHoldVibrations(false);
+                out.putString("stream","\nPASS: one vibration per hold on letters, space, 123 and comma in both modes.\n");
+                finish(-1,out); return;
+            }
+            if(keyPress) {
+                testKeyPress();
+                out.putString("stream","\nPASS: independent keypress settings, saved durations, character popups and system delay.\n");
                 finish(-1,out); return;
             }
             if(spaceLanguage) {
@@ -124,6 +148,11 @@ public final class ImeFlowTest extends Instrumentation {
                 out.putString("stream",nextWordsOff
                     ? "\nPASS: next words disabled; swipe and clipboard still work.\n"
                     : "\nPASS: RU/EN next words, Russian fallback, English texting continuation and capital I, live clipboard filtering and explicit selection paste, private editors and stale cursor/editor isolation.\n");
+                finish(-1,out); return;
+            }
+            if(personalization) {
+                testPersonalization();
+                out.putString("stream","\nPASS: word personalization opt-in, private fields, learned continuation, pause, two undos across editors and reset.\n");
                 finish(-1,out); return;
             }
             if(learning) {
@@ -374,6 +403,104 @@ public final class ImeFlowTest extends Instrumentation {
             setSetupSwitch(false,"Автокоррекция","Autocorrect");
         }
     }
+    // Android 15 emulator only. Count each request, excluding the aggregated history.
+    private List<String> keyboardVibrations() throws IOException {
+        List<String> events=new ArrayList<>();
+        try(BufferedReader lines=new BufferedReader(new InputStreamReader(
+                new ParcelFileDescriptor.AutoCloseInputStream(ui.executeShellCommand("dumpsys vibrator_manager"))))) {
+            boolean recent=false;
+            for(String line; (line=lines.readLine())!=null;) {
+                if(line.contains("Recent vibrations:")) recent=true;
+                if(line.contains("Aggregated vibration history:")) recent=false;
+                if(recent && line.contains("com.dot.gigamin.preview (uid=")) events.add(line);
+            }
+        }
+        return events;
+    }
+
+    private void checkHoldVibrations(boolean custom) throws IOException {
+        resetAndFocus(app.privateText);
+        if("EN".contentEquals(findNode("EN","RU").getText())) tap("EN");
+        for(String label:new String[]{"е","Пробел","123",","}) {
+            Rect key=find(label);
+            List<String> before=keyboardVibrations();
+            long down=SystemClock.uptimeMillis();
+            inject(down,MotionEvent.ACTION_DOWN,key.exactCenterX(),key.exactCenterY());
+            SystemClock.sleep(650);
+            // Cancel after the hold fires so the comma does not open settings.
+            inject(down,MotionEvent.ACTION_CANCEL,key.exactCenterX(),key.exactCenterY());
+            SystemClock.sleep(180);
+            List<String> added=keyboardVibrations();
+            added.removeAll(before);
+            String expected=custom ? "original: Step=" : "performHapticFeedback(constant=0)";
+            if(added.size()!=1 || !added.get(0).contains(expected))
+                throw new AssertionError(label+": expected one "+(custom?"custom":"system")+" pulse, got "+added);
+        }
+    }
+
+    private void setDuration(int millis, int stepMs, String... labels) {
+        AccessibilityNodeInfo slider=setupControl(labels);
+        float progress=(float)millis/stepMs;
+        // Android rejects ACTION_SET_PROGRESS when the saved value already matches.
+        if(slider.getRangeInfo().getCurrent()!=progress) {
+            Bundle args=new Bundle();
+            args.putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE,progress);
+            if(!slider.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.getId(),args))
+                throw new AssertionError("Could not move slider: "+labels[0]);
+            SystemClock.sleep(200);
+        }
+        setupControl(millis+" мс",millis+" ms");
+    }
+
+    // Dedicated emulator with both options off and the standard Android long-press timeout.
+    private void testKeyPress() {
+        String[] duration={"Длительность вибрации","Vibration duration"};
+        String[] hold={"Время удержания для символов","Custom symbol delay"};
+        String[] delay={"Задержка появления символов","Symbol delay"};
+        openSetup();
+        if(setupControl(KEY_VIBRATION).isChecked() || setupControl(hold).isChecked())
+            throw new AssertionError("Expected both keypress options to be off");
+        returnToFixture();
+        try {
+            setSetupSwitch(true,KEY_VIBRATION);
+            openSetup();
+            setDuration(36,1,duration);
+            setDuration(37,1,duration);
+            if(setupControl(hold).isChecked()) throw new AssertionError("Vibration changed the hold setting");
+            returnToFixture();
+            resetAndFocus(app.privateText);
+            if("EN".contentEquals(findNode("EN","RU").getText())) tap("EN");
+            gesture(new Rect[]{findLetterKey("е")},230); expect("е");
+
+            setSetupSwitch(true,hold);
+            openSetup();
+            setupControl("37 мс","37 ms");
+            setDuration(100,10,delay);
+            returnToFixture();
+            resetAndFocus(app.privateText);
+            gesture(new Rect[]{findLetterKey("е")},230); expect("ё");
+            gesture(new Rect[]{findLetterKey("ф")},230); expect("ё@");
+            gesture(new Rect[]{find(",")},230); expect("ё@, ");
+            tap("123");
+            gesture(new Rect[]{find("$")},230); expect("ё@, ₽");
+            tap("АБВ");
+
+            setSetupSwitch(false,KEY_VIBRATION);
+            openSetup();
+            setupControl("100 мс","100 ms");
+            setDuration(1000,10,delay);
+            returnToFixture();
+            resetAndFocus(app.privateText);
+            gesture(new Rect[]{findLetterKey("е")},650); expect("е");
+            gesture(new Rect[]{findLetterKey("е")},1200); expect("её");
+        } finally {
+            setSetupSwitch(false,hold);
+            setSetupSwitch(false,KEY_VIBRATION);
+        }
+        resetAndFocus(app.privateText);
+        gesture(new Rect[]{findLetterKey("е")},ViewConfiguration.getLongPressTimeout()+180); expect("ё");
+    }
+
     private void testHolds() {
         if ("EN".contentEquals(findNode("RU","EN").getText())) tap("EN");
         String seed="abcdefghijklmnop";
@@ -986,6 +1113,108 @@ public final class ImeFlowTest extends Instrumentation {
             setSetupSwitch(false, "Автокоррекция", "Autocorrect");
         }
     }
+    private AccessibilityNodeInfo setupControl(String... labels) {
+        for(int i=0;i<10;i++) {
+            for(AccessibilityWindowInfo w:keyboardWindows()) {
+                AccessibilityNodeInfo node=walk(w.getRoot(),labels);
+                if(node!=null) return node;
+            }
+            scrollSettings();
+        }
+        throw new AssertionError("Setup control not found: "+String.join("/",labels));
+    }
+
+    private void trainContinuation(EditText editor) {
+        resetAndFocus(editor);
+        for(int i=0;i<3;i++) {
+            clear();
+            touchWord("средний"); touchKey("Пробел");
+            touchWord("балл"); touchKey("Пробел");
+            touchWord("ф"); // Confirm the last word by starting the next one.
+            if(!"средний балл ф".equalsIgnoreCase(readText(editor)))
+                throw new AssertionError("Failed to type the training phrase");
+        }
+    }
+
+    private void stockContinuation(String step) {
+        resetAndFocus(app.normal);
+        spaceAfter("средний");
+        findNode(NEXT_WORD+"возраст");
+        expectQuiet(step,"средний ",NEXT_WORD+"балл");
+    }
+
+    private void typoInNewSession(String expected) {
+        // Change editors to clear the original, session-only suppression list.
+        resetAndFocus(app.privateText);
+        resetAndFocus(app.normal);
+        touchWord("привкт"); touchKey("Пробел");
+        expect(expected);
+    }
+
+    // Use a dedicated test emulator with an empty word profile. This suite resets it.
+    private void testPersonalization() {
+        String[] profile={"Персонализация слов","Word personalization"};
+        String[] next={"Подсказки следующего слова","Next-word suggestions"};
+        String[] correction={"Автокоррекция","Autocorrect"};
+        openSetup();
+        boolean previousNext=setupControl(next).isChecked();
+        if(setupControl(profile).isChecked()) throw new AssertionError("Expected opt-in to be off");
+        boolean previousCorrection=setupControl(correction).isChecked();
+        returnToFixture();
+        try {
+            setSetupSwitch(false,correction);
+            setSetupSwitch(true,next);
+            resetAndFocus(app.normal);
+            if("EN".contentEquals(findNode("EN","RU").getText())) tap("EN");
+            stockContinuation("initial");
+            setSetupSwitch(true,profile);
+            trainContinuation(app.privateText);
+            stockContinuation("incognito must not train");
+            resetAndFocus(app.normal);
+            glide("бал"); expect("Бал ");
+            tap("Второй вариант: Балл"); expect("Балл ");
+            touchWord("ф"); expect("Балл ф");
+            resetAndFocus(app.privateText); resetAndFocus(app.normal);
+            glide("бал"); expect("Балл ");
+            spaceAfter("выпускной");
+            glide("бал"); expect("выпускной бал ");
+            trainContinuation(app.normal);
+            spaceAfter("средний");
+            tap(NEXT_WORD+"балл"); expect("средний балл ");
+            resetAndFocus(app.privateText);
+            spaceAfter("средний");
+            expectQuiet("no private predictions","средний ",NEXT_WORD);
+
+            setSetupSwitch(false,profile);
+            stockContinuation("paused");
+            setSetupSwitch(true,profile);
+            resetAndFocus(app.normal);
+            spaceAfter("средний"); findNode(NEXT_WORD+"балл");
+            setSetupSwitch(true,correction);
+            typoInNewSession("Привет ");
+            touchKey("Удалить"); expect("Привкт");
+            typoInNewSession("Привет ");
+            tap("Отменить автокоррекцию: Привкт"); expect("Привкт ");
+            typoInNewSession("Привкт ");
+            expectQuiet("suppressed in a fresh editor","Привкт ","Отменить автокоррекцию: ");
+
+            openSetup();
+            if(!setupControl("Сбросить персонализацию слов","Reset word personalization")
+                    .performAction(AccessibilityNodeInfo.ACTION_CLICK)) throw new AssertionError("Cannot reset profile");
+            SystemClock.sleep(450);
+            if(!setupControl("Сбросить","Reset","СБРОСИТЬ","RESET")
+                    .performAction(AccessibilityNodeInfo.ACTION_CLICK)) throw new AssertionError("Cannot confirm reset");
+            SystemClock.sleep(450);
+            returnToFixture();
+            typoInNewSession("Привет ");
+            stockContinuation("reset");
+        } finally {
+            setSetupSwitch(false,profile);
+            setSetupSwitch(previousCorrection,correction);
+            setSetupSwitch(previousNext,next);
+        }
+    }
+
     private void touchWordJittered(String word) {
         float[] ox = {0.26f, -0.24f, 0.22f, -0.28f, 0.25f, -0.20f, 0.27f, -0.25f};
         float[] oy = {-0.20f, 0.22f, -0.18f, 0.24f, -0.22f, 0.19f, -0.21f, 0.20f};

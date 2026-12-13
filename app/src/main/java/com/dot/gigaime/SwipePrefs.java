@@ -11,6 +11,7 @@ final class SwipePrefs {
     private static final String SWIPE = "glide_typing";
     private static final String SPACE_SWIPE_LANGUAGE = "space_swipe_language";
     static final String NEXT_WORD_SUGGESTIONS = "next_word_suggestions";
+    static final String WORD_PERSONALIZATION = "word_personalization";
     static final String CLIPBOARD_SINCE = "clipboard_enabled_since";
     static final String CLIPBOARD_HOURS = "clipboard_hours";
     static final String AUTOCORRECT = "autocorrect";
@@ -26,6 +27,34 @@ final class SwipePrefs {
     private static final String KEYBOARD_HEIGHT_DP = "keyboard_height_dp";
     static final String THEME_MODE = "theme_mode";
     static final int MIN_KEY_HEIGHT_DP = 35, NORMAL_KEY_HEIGHT_DP = 43, MAX_KEY_HEIGHT_DP = 51;
+    static final PressDuration KEY_VIBRATION = new PressDuration("key_vibration", 1, 100, 1, 10);
+    static final PressDuration SYMBOL_HOLD = new PressDuration("symbol_hold", 100, 1000, 10, 300);
+
+    // Keep the last slider position when the user switches back to the default behavior.
+    static final class PressDuration {
+        private final String enabledKey, millisKey;
+        final int minMs, maxMs, stepMs;
+        private final int initialMs;
+
+        private PressDuration(String key, int minMs, int maxMs, int stepMs, int initialMs) {
+            enabledKey = key;
+            millisKey = key + "_ms";
+            this.minMs = minMs;
+            this.maxMs = maxMs;
+            this.stepMs = stepMs;
+            this.initialMs = initialMs;
+        }
+
+        boolean matches(String key) { return enabledKey.equals(key) || millisKey.equals(key); }
+        boolean enabled(Context c) { return prefs(c).getBoolean(enabledKey, false); }
+        void enabled(Context c, boolean on) { prefs(c).edit().putBoolean(enabledKey, on).apply(); }
+        int millis(Context c) {
+            return Math.max(minMs, Math.min(maxMs, prefs(c).getInt(millisKey, initialMs)));
+        }
+        void millis(Context c, int ms) { prefs(c).edit().putInt(millisKey, ms).apply(); }
+        int activeMillis(Context c) { return enabled(c) ? millis(c) : 0; }
+    }
+
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences(STORE,0); }
     static boolean enabled(Context c) { return prefs(c).getBoolean(SWIPE,true); }
     static void enabled(Context c, boolean value) { prefs(c).edit().putBoolean(SWIPE,value).apply(); }
@@ -52,6 +81,8 @@ final class SwipePrefs {
     }
 
     static void nextWordSuggestions(Context c, boolean value) { prefs(c).edit().putBoolean(NEXT_WORD_SUGGESTIONS,value).apply(); }
+    static boolean wordPersonalization(Context c) { return prefs(c).getBoolean(WORD_PERSONALIZATION, false); }
+    static void wordPersonalization(Context c, boolean value) { prefs(c).edit().putBoolean(WORD_PERSONALIZATION, value).apply(); }
     static long clipboardSince(Context c) { return prefs(c).getLong(CLIPBOARD_SINCE, 0); }
     static void clipboardEnabled(Context c, boolean enabled) {
         prefs(c).edit().putLong(CLIPBOARD_SINCE, enabled ? System.currentTimeMillis() : 0).apply();

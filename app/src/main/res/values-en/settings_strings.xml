@@ -16,6 +16,14 @@
     <string name="settings_space_swipe_language_hint">Swipe left or right to switch languages. To move the cursor, hold the space bar until the arrows appear. When this setting is off, sliding moves the cursor immediately.</string>
     <string name="cursor_control">Cursor</string>
     <string name="settings_next_word">Next-word suggestions</string>
+    <string name="settings_word_personalization">Word personalization</string>
+    <string name="settings_word_personalization_hint">Swipe typing and suggestions adapt to the dictionary words and phrases you often type, the suggestions you pick and the corrections you undo. Data stays on your phone. Personalization is off in private fields.</string>
+    <string name="settings_word_reset">Reset word personalization</string>
+    <string name="settings_word_reset_title">Reset word personalization?</string>
+    <string name="settings_word_reset_body">The keyboard will forget your word preferences and undone corrections for both languages. Your personal dictionary and touch adaptation will stay intact.</string>
+    <string name="settings_word_reset_action">Reset</string>
+    <string name="settings_word_reset_failed">Could not delete personalization data. Try resetting it again.</string>
+    <string name="settings_word_reset_done">Word personalization reset.</string>
     <string name="settings_autocorrect">Autocorrect</string>
     <string name="settings_autocorrect_hint">Fixes typos offline for Russian and English using tap coordinates and context. Undo with one tap.</string>
     <string name="settings_auto_yo">Restore «ё»</string>
@@ -57,6 +65,13 @@
     <string name="settings_letter_symbols_hint">Look for the symbol in the corner of each key. Hold the letter, then lift your finger or slide to another symbol.</string>
     <string name="settings_prominent_symbols">Make corner symbols easier to see</string>
     <string name="settings_prominent_symbols_hint">Makes them slightly larger and closer in contrast to the main letters.</string>
+    <string name="settings_key_vibration">Vibrate on keypress</string>
+    <string name="settings_key_vibration_hint">One vibration per touch, even if you hold the key. When off, long presses keep their usual feedback.</string>
+    <string name="settings_vibration_duration">Vibration duration</string>
+    <string name="settings_symbol_hold">Custom symbol delay</string>
+    <string name="settings_symbol_hold_hint">Only affects how long you hold a key to see extra symbols. Defaults to the Android delay (%1$d ms).</string>
+    <string name="settings_symbol_delay">Symbol delay</string>
+    <string name="settings_milliseconds">%1$d ms</string>
     <string name="settings_theme">Theme</string>
     <string name="settings_theme_system">System</string>
     <string name="settings_theme_light">Light</string>
@@ -86,7 +101,7 @@
     <string name="settings_guide_symbols">Symbols</string>
     <string name="settings_guide_symbols_body">Hold 123, slide to a symbol, then lift your finger. On the 123 layout, tap =\\&lt; to open the second page of symbols.</string>
     <string name="settings_guide_privacy">Privacy</string>
-    <string name="settings_guide_privacy_body">Internet access is only needed to download the model. Audio and text are not uploaded. The microphone is disabled in password fields.</string>
+    <string name="settings_guide_privacy_body">Internet access is only needed to download the model. Audio and text are not uploaded. The microphone is disabled in password fields. The keyboard keeps separate personalization data for Russian and English on your phone. Turning personalization off stops the keyboard from collecting or using this data. Reset word personalization to erase it.</string>
 
     <string name="settings_model_ready">Ready</string>
     <string name="settings_model_ready_hint">GigaAM v4 is installed. Dictation works offline.</string>

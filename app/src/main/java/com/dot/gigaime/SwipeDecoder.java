@@ -45,6 +45,7 @@ final class SwipeDecoder {
     private static final float MAX_PRIMARY_SCORE = .95f;
     private static final float ANCHOR_WEIGHT = .39f;
     private static final float RU_EXTRA_FREQUENCY_WEIGHT = 3f;
+    private static final float PERSONAL_WINDOW = .045f;
     private static final float CONTEXT_LM_SCALE = 0.035f;
     private static final double CONTEXT_GAIN_MIN = -1.0;
     private static final double CONTEXT_GAIN_MAX = 6.0;
@@ -414,6 +415,7 @@ final class SwipeDecoder {
         final BucketIndex index;
         final int idx;
         final float approximate, anchor, lengthPenalty, frequency;
+        float score, contextAdj;
         Match(BucketIndex index, int idx, float approximate, float anchor, float lengthPenalty, float frequency) {
             this.index = index;
             this.idx = idx;
@@ -422,6 +424,9 @@ final class SwipeDecoder {
             this.lengthPenalty = lengthPenalty;
             this.frequency = frequency;
         }
+
+        String word() { return index.words[idx]; }
+        float geometryCost() { return score + frequency - contextAdj; }
     }
 
     String decode(List<Point> trace) {
@@ -446,6 +451,12 @@ final class SwipeDecoder {
 
     Result rankWithContext(List<Point> trace, WordTable customBase, WordTable customAdded,
                            TypingModel model, TrigramModel trigrams, int prev2Idx, int prev1Idx) {
+        return rankWithContext(trace, customBase, customAdded, model, trigrams, prev2Idx, prev1Idx, null);
+    }
+
+    Result rankWithContext(List<Point> trace, WordTable customBase, WordTable customAdded,
+                           TypingModel model, TrigramModel trigrams, int prev2Idx, int prev1Idx,
+                           WordProfile profile) {
         if (trace.size() < 2 || geom.keyCount == 0) return Result.EMPTY;
         float tracedLength = length(trace);
         if (tracedLength < .52f) return Result.EMPTY;
@@ -479,14 +490,13 @@ final class SwipeDecoder {
             shortlist, shortlistSize, shape);
 
         final int maxSlots = 7; // top 1..3 for strip + up to 6 runner-ups for retroactive repair
-        String[] words = new String[maxSlots];
-        float[] scores = new float[maxSlots];
-        Arrays.fill(scores, Float.POSITIVE_INFINITY);
+        Match[] ranked = new Match[maxSlots];
+        int count = 0;
         // Locally align timing/curve shortcuts only for shortlisted candidates, not the whole lexicon.
         float[] prev = new float[STEPS + 1], next = new float[STEPS + 1];
         boolean useContext = model != null && prev1Idx >= 0;
         for (Match m : shortlist) {
-            String word = m.index.words[m.idx];
+            String word = m.word();
             boolean isCustom = m.index != baseIndex;
             if (model != null && !isCustom && model.isBlocked(word)) continue;
             m.index.resampleWord(m.idx, shape);
@@ -504,36 +514,36 @@ final class SwipeDecoder {
             }
             float total = m.anchor + m.lengthPenalty + .36f * straightMean + .64f * warped - m.frequency + contextAdj;
             if (geom.russian && !isCustom) total += repeatJoinCost(word, trace);
-            int duplicate = -1;
-            for (int i = 0; i < maxSlots; i++) {
-                if (word.equals(words[i])) { duplicate = i; break; }
-            }
-            if (duplicate >= 0) {
-                if (total >= scores[duplicate]) continue;
-                for (int i = duplicate; i < maxSlots - 1; i++) { scores[i] = scores[i + 1]; words[i] = words[i + 1]; }
-                scores[maxSlots - 1] = Float.POSITIVE_INFINITY; words[maxSlots - 1] = null;
-            }
-            for (int slot = 0; slot < maxSlots; slot++) {
-                if (total >= scores[slot]) continue;
-                for (int k = maxSlots - 1; k > slot; k--) { scores[k] = scores[k - 1]; words[k] = words[k - 1]; }
-                scores[slot] = total; words[slot] = word; break;
-            }
+            m.score = total;
+            m.contextAdj = contextAdj;
+            int duplicate = 0;
+            while (duplicate < count && !word.equals(ranked[duplicate].word())) duplicate++;
+            if (duplicate < count && total >= ranked[duplicate].score) continue;
+            int slot = 0;
+            while (slot < count && total >= ranked[slot].score) slot++;
+            if (slot == maxSlots) continue;
+            // Shift only as far as the replaced duplicate, or drop the last candidate when full.
+            int lastSlot = Math.min(duplicate, maxSlots - 1);
+            System.arraycopy(ranked, slot, ranked, slot + 1, lastSlot - slot);
+            ranked[slot] = m;
+            if (duplicate == count && count < maxSlots) count++;
         }
-        if (scores[0] >= MAX_PRIMARY_SCORE || words[0] == null) return Result.EMPTY;
+        if (count == 0 || ranked[0].score >= MAX_PRIMARY_SCORE) return Result.EMPTY;
         int stripCount = 1;
-        float stripLimit = Math.max(MAX_PRIMARY_SCORE, scores[0] + .48f);
-        while (stripCount < 3 && words[stripCount] != null && scores[stripCount] <= stripLimit) stripCount++;
+        float stripLimit = Math.max(MAX_PRIMARY_SCORE, ranked[0].score + .48f);
+        while (stripCount < 3 && stripCount < count && ranked[stripCount].score <= stripLimit) stripCount++;
 
         int runnerCap = 0;
-        float runnerLimit = Math.max(1.15f, scores[0] + .60f);
-        for (int i = 1; i < maxSlots && words[i] != null && scores[i] <= runnerLimit; i++) runnerCap++;
-        if (geom.russian && stripCount > 1) promoteRussianCandidate(words, scores, stripCount, snap);
-        String[] stripWords = Arrays.copyOf(words, stripCount);
+        float runnerLimit = Math.max(1.15f, ranked[0].score + .60f);
+        for (int i = 1; i < count && ranked[i].score <= runnerLimit; i++) runnerCap++;
+        if (stripCount > 1) promotePrimary(ranked, stripCount, snap, profile);
+        String[] stripWords = new String[stripCount];
+        for (int i = 0; i < stripCount; i++) stripWords[i] = ranked[i].word();
         String[] runnerUps = new String[runnerCap];
         float[] runnerDeltas = new float[runnerCap];
         for (int i = 0; i < runnerCap; i++) {
-            runnerUps[i] = words[i + 1];
-            runnerDeltas[i] = Math.max(0f, scores[i + 1] - scores[0]);
+            runnerUps[i] = ranked[i + 1].word();
+            runnerDeltas[i] = Math.max(0f, ranked[i + 1].score - ranked[0].score);
         }
         return new Result(stripWords, runnerUps, runnerDeltas);
     }
@@ -562,31 +572,49 @@ final class SwipeDecoder {
         return Math.min(.20f, .011f * (float) Math.log1p(count));
     }
 
-    private void promoteRussianCandidate(String[] words, float[] scores, int stripCount, CustomSnapshot custom) {
-        for (int i = 0; i < stripCount; i++) {
-            if (custom.base.contains(words[i]) || custom.added.contains(words[i])) return;
+    private void promotePrimary(Match[] ranked, int stripCount, CustomSnapshot custom, WordProfile profile) {
+        // The extra Russian frequency credit applies only to built-ins. An exact path or
+        // strong context caps the credit, even when the alternative is far more common.
+        float maxCredit = geom.russian ? Math.max(0f, ranked[0].score + ranked[0].frequency) : 0f;
+        for (int i = 0; i < stripCount && maxCredit > 0; i++) {
+            String word = ranked[i].word();
+            if (custom.base.contains(word) || custom.added.contains(word)) maxCredit = 0;
         }
-        float firstFrequency = frequencyBonus(builtInWeights.weightOf(words[0]));
-        // Bound the extra frequency credit by the first match's cost before its frequency bonus.
-        // A close fit or strong supporting context leaves little room for a different primary.
-        float maxCredit = Math.max(0f, scores[0] + firstFrequency);
         int winner = 0;
-        float best = scores[0];
-        for (int i = 1; i < stripCount && scores[i] < MAX_PRIMARY_SCORE; i++) {
-            float frequency = frequencyBonus(builtInWeights.weightOf(words[i]));
-            float score = scores[i] - Math.min(maxCredit, RU_EXTRA_FREQUENCY_WEIGHT * (frequency - firstFrequency));
+        float best = ranked[0].score;
+        for (int i = 1; i < stripCount && ranked[i].score < MAX_PRIMARY_SCORE; i++) {
+            float score = primaryCost(ranked[i], ranked[0], maxCredit);
             if (score < best) {
                 best = score;
                 winner = i;
             }
         }
+        if (profile != null) {
+            Match leader = ranked[winner];
+            for (int i = 0; i < stripCount && ranked[i].score < MAX_PRIMARY_SCORE; i++) {
+                Match candidate = ranked[i];
+                // A close total alone can hide a poor path offset by high dictionary frequency.
+                if (candidate == leader || Math.abs(candidate.score - leader.score) > PERSONAL_WINDOW
+                        || candidate.geometryCost() - leader.geometryCost() > PERSONAL_WINDOW
+                        || candidate.contextAdj - leader.contextAdj > PERSONAL_WINDOW) continue;
+                float score = primaryCost(candidate, ranked[0], maxCredit)
+                    - profile.swipeBonus(leader.word(), candidate.word());
+                if (score < best) {
+                    best = score;
+                    winner = i;
+                }
+            }
+        }
         if (winner == 0) return;
-        String word = words[winner];
-        float originalScore = scores[winner];
-        System.arraycopy(words, 0, words, 1, winner);
-        System.arraycopy(scores, 0, scores, 1, winner);
-        words[0] = word;
-        scores[0] = originalScore;
+        // Preserve the original scores and the order of the remaining retroactive candidates.
+        Match primary = ranked[winner];
+        System.arraycopy(ranked, 0, ranked, 1, winner);
+        ranked[0] = primary;
+    }
+
+    private static float primaryCost(Match candidate, Match first, float maxCredit) {
+        float extra = RU_EXTRA_FREQUENCY_WEIGHT * Math.max(0f, candidate.frequency - first.frequency);
+        return candidate.score - Math.min(maxCredit, extra);
     }
 
     private static void scanIndex(BucketIndex bi, Point[] observed, float tracedLength,

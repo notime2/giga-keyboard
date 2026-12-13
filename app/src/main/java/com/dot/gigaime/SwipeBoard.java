@@ -57,6 +57,8 @@ final class SwipeBoard extends LinearLayout {
     private static final long TAP_MAX_AGE_MS = 1500L;
     private final Listener listener;
     private final HeldKeys held;
+    private Runnable keyPulse;
+    private int symbolHoldMs;
     private final LinkedHashMap<Character, View> letters = new LinkedHashMap<>();
     private final HashMap<Character, Integer> letterRows = new HashMap<>();
     private final Map<View, String[]> holdKeys = new HashMap<>();
@@ -125,6 +127,7 @@ final class SwipeBoard extends LinearLayout {
         this.theme = theme;
         this.listener = listener;
         this.held=new HeldKeys(this,heldAction);
+        syncPressSettings();
         setOrientation(VERTICAL);
         density = getResources().getDisplayMetrics().density;
         slopPx = ViewConfiguration.get(context).getScaledTouchSlop();
@@ -137,6 +140,14 @@ final class SwipeBoard extends LinearLayout {
         trail.setStyle(Paint.Style.STROKE); trail.setStrokeCap(Paint.Cap.ROUND);
         trail.setStrokeJoin(Paint.Join.ROUND);
     }
+    void syncPressSettings() {
+        int pulseMs = SwipePrefs.KEY_VIBRATION.activeMillis(getContext());
+        keyPulse = KeyVibration.pulse(getContext(), pulseMs);
+        // Both popup and HeldKeys long presses use this view. Cursor steps use the root view.
+        setHapticFeedbackEnabled(pulseMs == 0);
+        symbolHoldMs = SwipePrefs.SYMBOL_HOLD.activeMillis(getContext());
+    }
+    void vibrateOnPress() { keyPulse.run(); }
     void setTheme(ThemePalette next) {
         this.theme = next;
         trail.setColor(next.kbSwipeTrail);
@@ -447,7 +458,7 @@ final class SwipeBoard extends LinearLayout {
             if(r.isEmpty() || !r.contains((int)px,(int)py)) continue;
             holdKey=entry.getKey(); holdOpts=entry.getValue(); holdSettings=false;
             downEvent=MotionEvent.obtain(e);
-            postDelayed(holdTimer,ViewConfiguration.get(getContext()).getLongPressTimeout());
+            postDelayed(holdTimer, symbolHoldMs > 0 ? symbolHoldMs : ViewConfiguration.getLongPressTimeout());
             return;
         }
         if(settingsKey!=null && settingsKey.isShown()) {
@@ -455,7 +466,7 @@ final class SwipeBoard extends LinearLayout {
             if(!r.isEmpty() && r.contains((int)px,(int)py)) {
                 holdKey=settingsKey; holdOpts=null; holdSettings=true;
                 downEvent=MotionEvent.obtain(e);
-                postDelayed(holdTimer,ViewConfiguration.get(getContext()).getLongPressTimeout());
+                postDelayed(holdTimer, ViewConfiguration.getLongPressTimeout());
             }
         }
     }
@@ -574,7 +585,10 @@ final class SwipeBoard extends LinearLayout {
                 }
                 overlapping.add(first);
             }
-            if (next != null) overlapping.add(next);
+            if (next != null) {
+                overlapping.add(next);
+                vibrateOnPress();
+            }
         }
         for (PendingTap tap : overlapping) {
             if (tap.released) continue;
@@ -626,6 +640,7 @@ final class SwipeBoard extends LinearLayout {
         }
         if(held.handle(e)) {
             if(action==MotionEvent.ACTION_DOWN) {
+                vibrateOnPress();
                 spaceTouchActive = spaceHitOnDown;
                 cancelTrace(); captured=false;
                 if(getParent()!=null) getParent().requestDisallowInterceptTouchEvent(true);
