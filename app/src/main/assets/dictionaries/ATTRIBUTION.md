@@ -137,19 +137,17 @@ with scripts/russian-swipe/train.py using the training portion of NeuroSwipe.
 It contains quantized weights, aggregate word frequencies and extra spellings
 derived from the existing typing and swipe dictionaries and patterns for repeated laughter.
 The dictionary portion retains the terms of its sources above.
-Public redistribution terms for weights trained on NeuroSwipe have not been verified.
 The APK contains no raw gesture data.
 
 The shared Russian personalization weights in `typing/ru.style` were trained locally
 on numeric ranking examples from the following public sources.
 
-- [Russian IT Community Corpus](https://huggingface.co/datasets/wwewtech/russian-it-community-corpus/tree/33ea35a1123081d2c2172528d83ebee098601aa9), Russian IT Community Open Research Group, 2026. The card lists MIT and also includes a non-commercial research notice.
+- [Russian IT Community Corpus](https://huggingface.co/datasets/wwewtech/russian-it-community-corpus/tree/33ea35a1123081d2c2172528d83ebee098601aa9), Russian IT Community Open Research Group, 2026. [Dataset card and terms](https://huggingface.co/datasets/wwewtech/russian-it-community-corpus/blob/33ea35a1123081d2c2172528d83ebee098601aa9/README.md).
 - [Russian dialogues](https://huggingface.co/datasets/Den4ikAI/russian_dialogues/tree/94415c507af3bb878bd62448780209c8681deaaa), Denis Petrov, 2023, MIT as indicated by the dataset card.
 - [Tatoeba contributors](https://tatoeba.org/en/downloads), Russian detailed export of 2026-12-19, [CC BY 2.0 FR](https://creativecommons.org/licenses/by/2.0/fr/).
 
 The personal projection and motion corrections start empty and learn on the device.
 The shared ranker contains no chat messages, contributor names or stored user profiles.
-The scope of the non-commercial research notice for independently trained weights is unresolved.
 
 To regenerate and round-trip verify dictionary assets with a diff report, run:
 `python3 scripts/refresh-dictionaries.py <directory> --report <report.md>`
