@@ -70,7 +70,7 @@ fi
 "$TOOLS/aapt2" link -I "$PLATFORM" --manifest "$MANIFEST" \
     --rename-manifest-package "$APP_ID" \
     --custom-package com.dot.gigaime --java gen -A "$MAIN/assets" \
-    -0 .hextm -0 .validb -0 .hxtr -0 .capitals -0 .yo \
+    -0 .hextm -0 .validb -0 .hxtr -0 .capitals -0 .yo -0 .next \
     -o resources.apk res.zip "$@"
 find "$MAIN/java" gen "$CACHE/sherpa-onnx-2.0.3/sherpa-onnx/java-api/src/main/java" -name '*.java' -print0 |
     xargs -0 javac --release 11 -encoding UTF-8 -classpath "$PLATFORM" -d classes
@@ -85,6 +85,8 @@ read -r -a abis <<< "${GIGA_ABIS:-arm64-v8a}"
 for abi in "${abis[@]}"; do
     [[ "$abi" == arm64-v8a || "$abi" == x86_64 ]] || { echo "Unsupported ABI: $abi" >&2; exit 1; }
     mkdir -p "lib/$abi"
+    "$ROOT/scripts/build-next.sh" "$abi" "lib/$abi"
+    zip -0 -q unaligned.apk "lib/$abi/libgiga-next.so"
     for lib in libonnxruntime.so libsherpa-onnx-jni.so; do
         cp "$CACHE/jniLibs/$abi/$lib" "lib/$abi/$lib"
         zip -0 -q unaligned.apk "lib/$abi/$lib"

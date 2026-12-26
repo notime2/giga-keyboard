@@ -2,6 +2,7 @@ package com.dot.gigaime;
 
 import java.util.Arrays;
 import java.util.Set;
+import java.util.function.ObjIntConsumer;
 
 /** Immutable compact open-addressed map from normalized words to positive integer weights. */
 final class WordTable {
@@ -10,6 +11,25 @@ final class WordTable {
     final String[] keys;
     final int[] weights;
     private final int size;
+    private volatile String[] sorted;
+
+    // Only used on the suggestion worker for imported/manual tables. A replacement
+    // table gets a fresh index, so removals never leak back into completions.
+    void forPrefix(String prefix, ObjIntConsumer<String> consumer) {
+        String[] index = sorted;
+        if (index == null) {
+            index = new String[size];
+            int i = 0;
+            for (String word : keys) if (word != null) index[i++] = word;
+            Arrays.sort(index);
+            sorted = index;
+        }
+        int start = Arrays.binarySearch(index, prefix);
+        if (start < 0) start = -start - 1;
+        for (int i = start; i < index.length && index[i].startsWith(prefix); i++) {
+            consumer.accept(index[i], weightOf(index[i]));
+        }
+    }
 
     private WordTable(String[] keys, int[] weights, int size) {
         this.keys = keys;

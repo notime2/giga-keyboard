@@ -18,6 +18,7 @@ final class SwipePrefs {
     static final String AUTO_YO = "auto_yo";
     static final String RETROACTIVE_REPAIR = "retroactive_repair";
     static final String ADAPTIVE_TOUCH = "adaptive_touch";
+    static final String ADAPTIVE_SWIPE = "adaptive_swipe";
     static final String ADAPTIVE_TOUCH_RESET_GEN = "adaptive_touch_reset_gen";
     private static final String DELETE_WORDS = "delete_words";
     private static final String NUMBER_ROW = "number_row";
@@ -103,6 +104,13 @@ final class SwipePrefs {
     static void retroactiveRepair(Context c, boolean value) { prefs(c).edit().putBoolean(RETROACTIVE_REPAIR, value).apply(); }
     static boolean adaptiveTouch(Context c) { return prefs(c).getBoolean(ADAPTIVE_TOUCH, false); }
     static void adaptiveTouch(Context c, boolean value) { prefs(c).edit().putBoolean(ADAPTIVE_TOUCH, value).apply(); }
+    static boolean adaptiveSwipe(Context c) {
+        // Until the first explicit choice, preserve the old opt-in and pause behavior.
+        return prefs(c).getBoolean(ADAPTIVE_SWIPE, autocorrect(c) && adaptiveTouch(c));
+    }
+    static void adaptiveSwipe(Context c, boolean value) {
+        prefs(c).edit().putBoolean(ADAPTIVE_SWIPE, value).apply();
+    }
     static int adaptiveTouchResetGen(Context c) { return prefs(c).getInt(ADAPTIVE_TOUCH_RESET_GEN, 0); }
     static void bumpAdaptiveTouchReset(Context c) {
         SharedPreferences options = prefs(c);

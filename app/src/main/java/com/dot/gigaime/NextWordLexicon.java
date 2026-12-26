@@ -5,6 +5,7 @@ import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.regex.Pattern;
@@ -17,6 +18,16 @@ final class NextWordLexicon {
     private static final String START = "<s>", OTHER = "<x>";
     private static final Pattern RU = Pattern.compile("[а-яё]+(?:-[а-яё]+)*"), EN = Pattern.compile("[a-z]+(?:'[a-z]+)*");
     private Table russian, english;
+    private final ContextModel ruContext, enContext;
+    private final RussianContinuationModel russianNext;
+    private final RussianContinuationModel.Session session;
+
+    private NextWordLexicon(ContextModel ruContext, ContextModel enContext, RussianContinuationModel russianNext) {
+        this.ruContext = ruContext;
+        this.enContext = enContext;
+        this.russianNext = russianNext;
+        session = russianNext == null ? null : russianNext.new Session();
+    }
 
     private static final class Table {
         final String[] vocab;
@@ -53,23 +64,44 @@ final class NextWordLexicon {
             return words;
         }
 
-        String[] following(String before, String last) {
-            int b = Arrays.binarySearch(vocab, last);
-            if (b < 0) return null;
-            int a = before == null ? -1 : Arrays.binarySearch(vocab, before);
-            if (a >= 0) {
-                int i = Arrays.binarySearch(triples, (long) a * vocab.length + b);
-                if (i >= 0) return tripleRows[i];
-            }
-            int i = Arrays.binarySearch(pairs, b);
-            return i >= 0 ? pairRows[i] : null;
+        void lookup(History h) {
+            int b = Arrays.binarySearch(vocab, h.last);
+            int a = h.before == null ? -1 : Arrays.binarySearch(vocab, h.before);
+            int triple = a >= 0 && b >= 0 ? Arrays.binarySearch(triples, (long) a * vocab.length + b) : -1;
+            int pair = b >= 0 && triple < 0 ? Arrays.binarySearch(pairs, b) : -1;
+            h.row = triple >= 0 ? tripleRows[triple] : pair >= 0 ? pairRows[pair] : null;
+            h.triple = triple >= 0;
+        }
+    }
+
+    static final class History {
+        final ContextModel network;
+        final int[] tokens;
+        final ArrayList<String> phrase;
+        String before, last;
+        String[] row;
+        boolean triple, word;
+
+        History(ContextModel network, boolean capturePhrase) {
+            this.network = network;
+            tokens = network == null ? null : new int[ContextModel.HISTORY];
+            phrase = capturePhrase ? new ArrayList<>() : null;
         }
     }
 
     static NextWordLexicon read(InputStream source) throws IOException {
+        return read(source, null, null);
+    }
+
+    static NextWordLexicon read(InputStream source, ContextModel ruContext, ContextModel enContext) throws IOException {
+        return read(source, ruContext, enContext, null);
+    }
+
+    static NextWordLexicon read(InputStream source, ContextModel ruContext, ContextModel enContext,
+                                RussianContinuationModel russianNext) throws IOException {
         DataInputStream in = new DataInputStream(new BufferedInputStream(source));
         if (in.readInt() != MAGIC) throw new IOException("Unknown next-word table");
-        NextWordLexicon lexicon = new NextWordLexicon();
+        NextWordLexicon lexicon = new NextWordLexicon(ruContext, enContext, russianNext);
         for (int n = in.readUnsignedByte(); n > 0; n--) {
             byte[] code = new byte[2];
             in.readFully(code);
@@ -121,25 +153,99 @@ final class NextWordLexicon {
         return false;
     }
 
-    // Returns the asset's ranked row, not any text from the editor. The cursor must follow
-    // whitespace, or sit at the start of the field. fieldStart: text[0] is the field start.
+    // Return only dictionary words. The cursor must follow whitespace or sit at
+    // the start of the field. Ignore the first token of a truncated window.
     String[] following(CharSequence text, int cursor, boolean fieldStart, boolean ru) {
         return following(text, cursor, fieldStart, ru, null, null, WordTable.EMPTY);
     }
 
     String[] following(CharSequence text, int cursor, boolean fieldStart, boolean ru,
                        WordProfile profile, TypingModel model, WordTable... words) {
+        return predict(text, cursor, fieldStart, ru, profile, model, null, words);
+    }
+
+    String[] predict(CharSequence text, int cursor, boolean fieldStart, boolean ru,
+                     WordProfile profile, TypingModel model, TrigramModel trigrams, WordTable... words) {
+        boolean rich = ru && russianNext != null && russianNext.matches(model);
+        History h = history(text, cursor, fieldStart, ru, model, rich);
+        RussianContinuationModel.Scores scores = null;
+        if (rich && h != null && !h.phrase.isEmpty()) {
+            scores = session.evaluate(russianNext.encode(h.phrase));
+        }
+        return rank(h, scores, ru, profile, model, trigrams, words);
+    }
+
+    String[] rank(History h, RussianContinuationModel.Scores scores, boolean ru, WordProfile profile,
+                  TypingModel model, TrigramModel trigrams, WordTable... words) {
+        if (h == null) return null;
+        String[] base = h.row;
+        if (scores != null) {
+            base = scores.rank(h, model, h.word ? profile : null, words);
+        } else if (h.network != null && h.tokens[ContextModel.HISTORY - 1] != 0) {
+            base = h.network.following(h.tokens, h.before, h.last, base, h.triple, model, trigrams, h.word ? profile : null);
+        }
+        if (!h.word || profile == null || model == null) return base;
+        String context = h.before != null && (ru ? RU : EN).matcher(h.before).matches()
+            ? h.before + " " + h.last : h.last;
+        String[] result = profile.continuations(context, base, model, words);
+        if (result == base) return base;
+        // A deleted or blocked preference must never take a slot from an eligible word.
+        int n = 0;
+        for (String candidate : result) {
+            if (!model.isBlocked(candidate.toLowerCase(Locale.ROOT))) result[n++] = candidate;
+        }
+        if (n == result.length) return result;
+        if (base != null) for (String candidate : base) {
+            if (n == result.length) break;
+            boolean found = false;
+            for (int j = 0; j < n; j++) if (result[j].equalsIgnoreCase(candidate)) found = true;
+            if (!found) result[n++] = candidate;
+        }
+        return n == 0 ? null : Arrays.copyOf(result, n);
+    }
+
+    RussianContinuationModel.Scores russianScores(String left, TypingModel model) {
+        if (russianNext == null || !russianNext.canScoreWords(model) || left == null || left.isEmpty()) return null;
+        History h = history(left, left.length(), left.length() < CONTEXT, true, model, true);
+        return h == null ? null : session.evaluate(russianNext.encode(h.phrase));
+    }
+
+    ContextModel.Query swipeContext(String left, boolean ru, TypingModel model) {
+        return swipeContext(left, ru, model, ru ? russianScores(left, model) : null);
+    }
+
+    ContextModel.Query swipeContext(String left, boolean ru, TypingModel model, RussianContinuationModel.Scores scores) {
+        if (model == null || left == null || left.isEmpty()) return null;
+        History h = history(left, left.length(), left.length() < CONTEXT, ru, model);
+        if (h == null || h.network == null || h.tokens[ContextModel.HISTORY - 1] == 0) return null;
+        return h.network.prefixQuery(h.tokens, ru ? scores : null);
+    }
+
+    History history(CharSequence text, int cursor, boolean fieldStart, boolean ru, TypingModel model) {
+        return history(text, cursor, fieldStart, ru, model, false);
+    }
+
+    History history(CharSequence text, int cursor, boolean fieldStart, boolean ru, TypingModel model,
+                    boolean capturePhrase) {
         Table table = ru ? russian : english;
         if (table == null || cursor < 0 || cursor > text.length()) return null;
         if (cursor == 0 ? !fieldStart : !whitespace(text.charAt(cursor - 1))) return null;
+        ContextModel network = ru ? ruContext : enContext;
+        if (network != null && !network.matches(model)) network = null;
+        History h = new History(network, capturePhrase);
+        int[] history = h.tokens;
         Pattern valid = ru ? RU : EN;
         String last = fieldStart ? START : OTHER, before = null;
         boolean word = false;
+        boolean sentenceStart = fieldStart;
         int i = 0, end = 0;
         while (true) {
             while (i < cursor && whitespace(text.charAt(i))) i++;
             if (newline(text, end, i) && !START.equals(last)) {
                 before = last; last = START; word = false;
+                if (history != null) Arrays.fill(history, 0);
+                if (h.phrase != null) h.phrase.clear();
+                sentenceStart = true;
             }
             if (i >= cursor) break;
             int s = i;
@@ -167,17 +273,35 @@ final class NextWordLexicon {
                 next = token.length() == 1 ? boundary(c) : OTHER;
                 if (next == null) continue;
             }
+            if (network != null) {
+                if (START.equals(next) || OTHER.equals(next)) Arrays.fill(history, 0);
+                else network.push(history, next, model);
+            }
+            if (h.phrase != null) {
+                if (START.equals(next) || OTHER.equals(next)) {
+                    h.phrase.clear();
+                    sentenceStart = true;
+                } else {
+                    // A lowercase initial letter often encodes a word suffix.
+                    // Normalize only the model input. A clipped window starts
+                    // with a continuation, not a new sentence.
+                    if (word && h.phrase.isEmpty()) {
+                        token = sentenceStart
+                            ? Character.toUpperCase(token.charAt(0)) + token.substring(1) : " " + token;
+                    }
+                    h.phrase.add(token);
+                }
+            }
             before = last;
             last = next;
         }
         boolean point = START.equals(last) || word
             || (",".equals(last) || ":".equals(last) || "\u2014".equals(last));
         if (!point || OTHER.equals(last)) return null;
-        String[] base = table.following(OTHER.equals(before) ? null : before, last);
-        if (!word || profile == null) return base;
-        String context = before != null && valid.matcher(before).matches() ? before + " " + last : last;
-        String[] result = profile.predict(context, base, words);
-        if (result != base && model.isBlocked(result[0])) return base;
-        return result;
+        h.before = OTHER.equals(before) ? null : before;
+        h.last = last;
+        h.word = word;
+        table.lookup(h);
+        return h;
     }
 }

@@ -247,6 +247,7 @@ public final class TypingModel {
     private final int biOff;
     private final int blobOff;
     private final double maxUnigramCost;
+    final int[] commonSwipeIds;
 
     private volatile byte[] cachedSha256Prefix16;
 
@@ -343,10 +344,14 @@ public final class TypingModel {
         }
 
         int maxUniByte = 0;
+        int[] common = new int["ru".equals(lang) ? Math.min(wc, 4096) : 0];
+        int commonSize = 0;
         for (int i = 0; i < wc; i++) {
             int u = ro.get(uOff + i) & 0xFF;
             if (u > maxUniByte) maxUniByte = u;
+            if (u <= 80 && commonSize < common.length) common[commonSize++] = i;
         }
+        commonSwipeIds = java.util.Arrays.copyOf(common, commonSize);
 
         this.data = ro;
         this.wordCount = wc;
@@ -400,6 +405,7 @@ public final class TypingModel {
         this.biOff = base.biOff;
         this.blobOff = base.blobOff;
         this.maxUnigramCost = base.maxUnigramCost;
+        this.commonSwipeIds = base.commonSwipeIds;
         this.cachedSha256Prefix16 = base.cachedSha256Prefix16;
         this.validWords = validWords;
         this.capitals = capitals;
@@ -475,6 +481,10 @@ public final class TypingModel {
         int e = data.getInt(startsOff + (word + 1) * 4);
         if (depth < 0 || s + depth >= e) return 0;
         return data.get(blobOff + s + depth) & 0xFF;
+    }
+
+    char letterAt(int word, int depth) {
+        return codeToChar[byteAt(word, depth)];
     }
 
     public String text(int word) {

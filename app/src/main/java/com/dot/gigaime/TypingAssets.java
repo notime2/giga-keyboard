@@ -29,6 +29,22 @@ final class TypingAssets {
 
     private TypingAssets() {}
 
+    static RussianContinuationModel loadRussianNext(AssetManager assets) throws IOException {
+        // Avoid copying the large optional weights onto the keyboard's heap.
+        // A missing or compressed asset leaves the previous predictor available.
+        try (AssetFileDescriptor afd = assets.openFd(DIR + "ru.next");
+             FileInputStream stream = afd.createInputStream();
+             FileChannel channel = stream.getChannel()) {
+            ByteBuffer weights = channel.map(FileChannel.MapMode.READ_ONLY, afd.getStartOffset(), afd.getDeclaredLength());
+            try (InputStream index = assets.open(DIR + "ru.pieces")) {
+                return RussianContinuationModel.fromBuffer(weights, index);
+            } catch (IOException missingIndex) {
+                // A stale dictionary link should not disable after-space suggestions.
+                return RussianContinuationModel.fromBuffer(weights);
+            }
+        }
+    }
+
     static Bundle load(Context context, boolean russian) throws IOException {
         AssetManager assets = context.getApplicationContext().getAssets();
         String lang = russian ? "ru" : "en";

@@ -18,7 +18,6 @@ import java.util.function.Consumer;
 
 /** Main-thread owner shared by Settings and the IME. All file operations are serialized. */
 final class WordProfileStore {
-    private static final int MAGIC = 0x47575031;
     private static WordProfileStore instance;
     private final AtomicFile file;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -57,11 +56,7 @@ final class WordProfileStore {
 
     private WordProfile[] read() {
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(file.openRead()))) {
-            if (in.readInt() != MAGIC) throw new IOException("Unknown profile");
-            WordProfile ru = WordProfile.read(in, WordProfile::day);
-            WordProfile en = WordProfile.read(in, WordProfile::day);
-            if (in.read() != -1) throw new IOException("Trailing data");
-            return new WordProfile[]{ru, en};
+            return WordProfile.readProfiles(in, WordProfile::day);
         } catch (IOException ignored) {
             return new WordProfile[]{new WordProfile(), new WordProfile()};
         }
@@ -82,8 +77,7 @@ final class WordProfileStore {
             try {
                 stream = file.startWrite();
                 DataOutputStream out = new DataOutputStream(new BufferedOutputStream(stream));
-                out.writeInt(MAGIC);
-                for (WordProfile profile : current) profile.write(out);
+                WordProfile.writeProfiles(out, current);
                 out.flush();
                 file.finishWrite(stream);
             } catch (IOException ignored) {

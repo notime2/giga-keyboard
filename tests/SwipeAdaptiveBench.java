@@ -382,7 +382,7 @@ public final class SwipeAdaptiveBench {
         st.totalWords = items.size();
         st.postWords = Math.max(0, items.size() - warmup);
 
-        SwipeDecoder oracleDec = new SwipeDecoder(table, kb.distortedSwipeCenters(dist));
+        SwipeDecoder oracleDec = new SwipeDecoder(table, kb.distortedSwipeCenters(dist), gesture);
 
         AdaptiveSwipeModel affineModel = new AdaptiveSwipeModel(AdaptiveSwipeModel.Mode.AFFINE_ONLY);
         AdaptiveSwipeLabels affineLabels = new AdaptiveSwipeLabels(affineModel);
@@ -522,8 +522,8 @@ public final class SwipeAdaptiveBench {
                                                           SwipeDecoder stockDec, TypingModel tm, TrigramModel tri,
                                                           List<WordItem> items, long seed) {
         int total = Math.min(1600, items.size());
-        SwipeDecoder oracleRight = new SwipeDecoder(table, kb.distortedSwipeCenters(RIGHT_THUMB_ARC));
-        SwipeDecoder oracleLeft = new SwipeDecoder(table, kb.distortedSwipeCenters(LEFT_THUMB_ARC));
+        SwipeDecoder oracleRight = new SwipeDecoder(table, kb.distortedSwipeCenters(RIGHT_THUMB_ARC), gesture);
+        SwipeDecoder oracleLeft = new SwipeDecoder(table, kb.distortedSwipeCenters(LEFT_THUMB_ARC), gesture);
 
         AdaptiveSwipeModel model = new AdaptiveSwipeModel(AdaptiveSwipeModel.Mode.TWO_LEVEL);
         AdaptiveSwipeLabels labels = new AdaptiveSwipeLabels(model);
@@ -878,8 +878,11 @@ public final class SwipeAdaptiveBench {
         }
     }
 
+    private static GestureModel gesture;
+
     public static void main(String[] args) throws IOException {
         Path typingDir = Path.of(args[0]);
+        gesture = GestureModel.fromPath(typingDir);
         Path dictsDir = Path.of(args[1]);
         Path gateDir = Path.of(args[2]);
         Path jsonOut = args.length > 3 ? Path.of(args[3]) : null;
@@ -906,8 +909,9 @@ public final class SwipeAdaptiveBench {
                 Files.newBufferedReader(dictsDir.resolve(lang + ".txt"), StandardCharsets.UTF_8),
                 Files.newBufferedReader(dictsDir.resolve(lang + "-aosp.txt"), StandardCharsets.UTF_8),
                 Files.isRegularFile(modern) ? Files.newBufferedReader(modern, StandardCharsets.UTF_8) : null, ru);
-            SwipeDecoder stockDec = new SwipeDecoder(table, kb.swipeCenters);
             List<WordItem> items = buildWordStream(ru, gateDir.resolve(lang + "-heldout.tsv.gz"), table, tm, 1600);
+            table = SwipeDecoder.withTypingVocabulary(table, tm);
+            SwipeDecoder stockDec = new SwipeDecoder(table, kb.swipeCenters, gesture);
 
             AdaptiveTouchModel twoHandTap = trainTwoHandTapModel(kb, items, new Random(ru ? 551L : 552L));
 

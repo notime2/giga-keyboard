@@ -612,19 +612,36 @@ public final class TypingGate {
             Files.newBufferedReader(dictsDir.resolve(lang + ".txt"), StandardCharsets.UTF_8),
             Files.newBufferedReader(dictsDir.resolve(lang + "-aosp.txt"), StandardCharsets.UTF_8),
             Files.isRegularFile(modern) ? Files.newBufferedReader(modern, StandardCharsets.UTF_8) : null, ru);
-        SwipeDecoder dec = new SwipeDecoder(table, kb.swipeCenters);
+        // Keep the original evaluation stream fixed when expanding the decoder vocabulary.
+        SwipeDecoder dec = new SwipeDecoder(SwipeDecoder.withTypingVocabulary(table, model), kb.swipeCenters, gesture);
         Random rng = new Random(ru ? 7771L : 7772L);
         int limit = Math.min(400, sentences.size());
-        int total = 0, baseOk = 0, ctxOk = 0;
+        NextWordLexicon next;
+        try (var source = Files.newInputStream(dictsDir.resolveSibling("typing").resolve(lang + ".context"));
+             var rows = Files.newInputStream(dictsDir.resolve("next-words.bin"))) {
+            ContextModel context = ContextModel.read(source, ru);
+            RussianContinuationModel russian = null;
+            if (ru) try (var weights = Files.newInputStream(dictsDir.resolveSibling("typing/ru.next"));
+                        var index = Files.newInputStream(dictsDir.resolveSibling("typing/ru.pieces"))) {
+                russian = RussianContinuationModel.read(weights, index);
+            }
+            next = NextWordLexicon.read(rows, ru ? context : null, ru ? null : context, russian);
+        }
+        int total = 0, baseOk = 0, ctxOk = 0, neuralOk = 0;
         for (int si = 0; si < limit; si++) {
             List<String> words = tokenizeSentence(sentences.get(si), ru);
             int prev2 = -1, prev1 = -1;
+            String history = "";
             for (String w : words) {
                 String low = w.toLowerCase(Locale.ROOT);
                 if (low.length() < 3 || !isAllPlainLetters(low, ru) || low.contains("-") || low.contains("'")) {
                     prev2 = -1; prev1 = -1;
+                    history = "";
                     continue;
                 }
+                String left = history;
+                history += low + " ";
+                history = history.substring(Math.max(0, history.length() - NextWordLexicon.CONTEXT));
                 if (!table.contains(low)) {
                     int idx = model.indexOf(low);
                     prev2 = prev1; prev1 = idx;
@@ -635,6 +652,11 @@ public final class TypingGate {
                 total++;
                 String[] r0 = dec.rank(trace);
                 SwipeDecoder.Result r1 = dec.rankWithContext(trace, WordTable.EMPTY, WordTable.EMPTY, model, trigrams, prev2, prev1);
+                ContextModel.Query query = next.swipeContext(left, ru, model);
+                SwipeDecoder.Result r2 = query == null ? r1 : dec.rankWithContext(trace, WordTable.EMPTY,
+                    WordTable.EMPTY, model, trigrams, prev2, prev1, null, query);
+                if (r2.stripWords.length > 0 && normalizeForEval(r2.stripWords[0], ru).equals(normalizeForEval(low, ru)))
+                    neuralOk++;
                 String w0 = r0.length > 0 ? r0[0] : "";
                 String w1 = r1.stripWords.length > 0 ? r1.stripWords[0] : "";
                 if (normalizeForEval(w0, ru).equals(normalizeForEval(low, ru))) baseOk++;
@@ -649,6 +671,8 @@ public final class TypingGate {
             100.0 * baseOk / Math.max(1, total), baseOk, total,
             100.0 * ctxOk / Math.max(1, total), ctxOk, total,
             100.0 * (ctxOk - baseOk) / Math.max(1, total));
+        System.out.printf(Locale.ROOT, "  Including neural context: %.2f%% (%d/%d)%n",
+            100.0 * neuralOk / Math.max(1, total), neuralOk, total);
     }
 
     private static void runRecordedRussianSwipes(Path replay, Path dictionaries, TypingModel model,
@@ -658,6 +682,7 @@ public final class TypingGate {
             Files.newBufferedReader(dictionaries.resolve("ru.txt"), StandardCharsets.UTF_8),
             Files.newBufferedReader(dictionaries.resolve("ru-aosp.txt"), StandardCharsets.UTF_8),
             Files.isRegularFile(modern) ? Files.newBufferedReader(modern, StandardCharsets.UTF_8) : null, true);
+        table = SwipeDecoder.withTypingVocabulary(table, model);
         Map<String, SwipeDecoder> layouts = new HashMap<>();
         int total = 0, first = 0, topThree = 0, rejected = 0;
         try (BufferedReader input = Files.newBufferedReader(replay, StandardCharsets.UTF_8)) {
@@ -670,12 +695,14 @@ public final class TypingGate {
                         centers.put(row[i].charAt(0), new SwipeDecoder.Point(
                             Float.parseFloat(row[i + 1]), Float.parseFloat(row[i + 2])));
                     }
-                    layouts.put(row[1], new SwipeDecoder(table, centers));
+                    layouts.put(row[1], new SwipeDecoder(table, centers, gesture));
                     continue;
                 }
-                List<SwipeDecoder.Point> trace = new ArrayList<>((row.length - 3) / 2);
-                for (int i = 3; i < row.length; i += 2)
-                    trace.add(new SwipeDecoder.Point(Float.parseFloat(row[i]), Float.parseFloat(row[i + 1])));
+                int stride = "T".equals(row[0]) ? 3 : 2;
+                List<SwipeDecoder.Point> trace = new ArrayList<>((row.length - 3) / stride);
+                for (int i = 3; i < row.length; i += stride)
+                    trace.add(new SwipeDecoder.Point(Float.parseFloat(row[i]), Float.parseFloat(row[i + 1]),
+                        stride == 3 ? Integer.parseInt(row[i + 2]) : -1));
                 String target = normalizeForEval(row[2], true);
                 String[] strip = layouts.get(row[1]).rankWithContext(trace, WordTable.EMPTY, WordTable.EMPTY,
                     model, trigrams, -1, -1).stripWords;
@@ -696,8 +723,11 @@ public final class TypingGate {
             first, total, 100.0 * first / total, topThree, total, 100.0 * topThree / total, rejected);
     }
 
+    private static GestureModel gesture;
+
     public static void main(String[] args) throws IOException {
         Path typingDir = Path.of(args[0]);
+        gesture = GestureModel.fromPath(typingDir);
         Path dictsDir = Path.of(args[1]);
         Path gateDir = Path.of(args[2]);
 

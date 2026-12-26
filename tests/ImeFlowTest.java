@@ -40,7 +40,7 @@ public final class ImeFlowTest extends Instrumentation {
     private FixtureActivity app;
     private boolean holds, symbols, choices, comma, suggestions, autocorrect, learning;
     private boolean overlap, spaceLanguage, filters, dictationEdits, personalization, keyPress, keyVibration;
-    private boolean nextWordsOff;
+    private boolean nextWordsOff, completions, swipeOnly, phrases;
     private String acMode;
     private EditText field;
     @Override public void onCreate(Bundle args) {
@@ -52,6 +52,9 @@ public final class ImeFlowTest extends Instrumentation {
         clipboardSuite=args!=null && "clipboard".equals(args.getString("suite"));
         autocorrect=args!=null && "autocorrect".equals(args.getString("suite"));
         learning=args!=null && "learning".equals(args.getString("suite"));
+        phrases=args!=null && "phrases".equals(args.getString("suite"));
+        swipeOnly=args!=null && "swipe-only".equals(args.getString("suite"));
+        completions=args!=null && "completions".equals(args.getString("suite"));
         personalization=args!=null && "personalization".equals(args.getString("suite"));
         overlap=args!=null && "overlap".equals(args.getString("suite"));
         spaceLanguage=args!=null && "space-language".equals(args.getString("suite"));
@@ -150,9 +153,23 @@ public final class ImeFlowTest extends Instrumentation {
                     : "\nPASS: RU/EN next words, Russian fallback, English texting continuation and capital I, live clipboard filtering and explicit selection paste, private editors and stale cursor/editor isolation.\n");
                 finish(-1,out); return;
             }
+            if(completions) {
+                testCompletions(acMode);
+                out.putString("stream","\nPASS: completions ("+acMode+").\n");
+                finish(-1,out); return;
+            }
             if(personalization) {
                 testPersonalization();
                 out.putString("stream","\nPASS: word personalization opt-in, private fields, learned continuation, pause, two undos across editors and reset.\n");
+                finish(-1,out); return;
+            }
+            if (phrases) {
+                testLearnedPhrases(acMode);
+                out.putString("stream","\nPASS: personal completions and three phrase endings ("+acMode+").\n");
+                finish(-1,out); return;
+            }
+            if (swipeOnly) {
+                out.putString("stream",testSwipeOnlyLearning());
                 finish(-1,out); return;
             }
             if(learning) {
@@ -778,6 +795,7 @@ public final class ImeFlowTest extends Instrumentation {
     }
 
     private void testSuggestions() {
+        setSetupSwitch(!nextWordsOff, "Подсказки следующего слова", "Next-word suggestions");
         setSetupSwitch(true,CLIP_SETTINGS);
         setClipboard(clipboardText(""));
         try {
@@ -880,6 +898,9 @@ public final class ImeFlowTest extends Instrumentation {
         for(EditText editor:new EditText[]{app.privateText,app.password}) {
             String kind=editor==app.privateText ? "incognito" : "password";
             focus(second);
+            // The editor can become active before the IME has left private
+            // mode. Issue the copy only once the normal clipboard UI is back.
+            findNode(CLIP_OPEN);
             setClipboard(clipboardText("Visible in normal editor"));
             findNode(PASTE);
             focus(editor);
@@ -1068,6 +1089,38 @@ public final class ImeFlowTest extends Instrumentation {
         touchKey("Удалить"); touchWord("е"); touchKey("Пробел");
         expect("тест е ");
     }
+    // Run after the legacy learning suite on the disposable emulator. This records
+    // an explicit choice for swipe adaptation, overriding the inherited setting.
+    private String testSwipeOnlyLearning() throws IOException {
+        String[] adaptation = {"Адаптация свайпа", "Adaptive swipe"};
+        setSetupSwitch(false, "Автокоррекция", "Autocorrect");
+        try {
+            setSetupSwitch(false, adaptation);
+            int[] initial = learningCounts();
+            setSetupSwitch(true, adaptation);
+            learningSample(app.normal, true, false);
+            learningSample(app.normal, false, false);
+            learningSample(app.normal, true, true);
+            learningSample(app.privateText, true, false);
+            openSetup();
+            if (!setupControl(adaptation).isChecked()) throw new AssertionError("Swipe setting not saved");
+            SystemClock.sleep(300);
+            saveScreenshot("swipe-only.png");
+            returnToFixture();
+            setSetupSwitch(false, adaptation);
+            int[] learned = learningCounts();
+            learningSample(app.normal, true, false);
+            int[] paused = learningCounts();
+            String counts = "swipe without autocorrect, taps/swipes " + java.util.Arrays.toString(initial)
+                + " -> " + java.util.Arrays.toString(learned) + " -> paused " + java.util.Arrays.toString(paused);
+            if (initial[0] != learned[0] || learned[1] != initial[1] + 1
+                    || !java.util.Arrays.equals(learned, paused)) throw new AssertionError(counts);
+            return "\nPASS: " + counts + "\n";
+        } finally {
+            setSetupSwitch(false, adaptation);
+        }
+    }
+
     private String testLearning() {
         try {
             setSetupSwitch(true, "Автокоррекция", "Autocorrect");
@@ -1124,13 +1177,120 @@ public final class ImeFlowTest extends Instrumentation {
         throw new AssertionError("Setup control not found: "+String.join("/",labels));
     }
 
+    // Disposable emulator. Run once with "save", restart the preview IME, then run with "restore".
+    private void testCompletions(String mode) throws IOException {
+        String[] next={"Подсказки следующего слова","Next-word suggestions"};
+        String[] correction={"Автокоррекция","Autocorrect"};
+        setSetupSwitch(false,correction);
+        setSetupSwitch(true,next);
+        resetAndFocus(app.normal);
+        if("EN".contentEquals(findNode("EN","RU").getText())) tap("EN");
+        if("restore".equals(mode)) {
+            spaceAfter("мы");
+            touchWord("фдя"); tap("фдяшник"); expect("мы фдяшник ");
+            resetAndFocus(app.normal); glide("фдяшник"); expect("Фдяшник ");
+            setSetupSwitch(false,next);
+            return;
+        }
+        spaceAfter("с днём");
+        touchWord("рож"); expect("с днём рож");
+        findNode("рождения");
+        SystemClock.sleep(350);
+        saveScreenshot("completion-ru.png");
+        tap("рождения"); expect("с днём рождения ");
+        touchKey(","); expect("с днём рождения, ");
+        touchWord("клавиат"); findNode("клавиатура");
+        touchKey("Удалить"); expect("с днём рождения, клавиа");
+        findNode("клавиатура");
+        runOnMainSync(()->field.setSelection(0));
+        expectQuiet("cursor moved off the partial word","с днём рождения, клавиа","клавиатура");
+        resetAndFocus(app.normal);
+        touchWord("клавиат"); findNode("Клавиатура");
+        touchKey("Пробел"); expect("Клавиат ");
+        spaceAfter("мы");
+        touchWord("фдяшник");
+        tap("Добавить в словарь: фдяшник");
+        clear();
+        tap("RU");
+        spaceAfter("send a text");
+        touchWord("mes"); findNode("message");
+        SystemClock.sleep(350);
+        saveScreenshot("completion-en.png");
+        tap("message"); expect("send a text message ");
+        resetAndFocus(app.privateText);
+        touchWord("keyboar"); expectQuiet("private prefix","keyboar","keyboard","Добавить в словарь: ");
+        resetAndFocus(app.normal);
+        touchKey("Shift. Дважды нажмите для Caps Lock");
+        setText("https://");
+        touchWord("keyboar"); expectQuiet("technical prefix","https://keyboar","keyboard");
+        setSetupSwitch(false,next);
+        resetAndFocus(app.normal);
+        spaceAfter("a");
+        touchWord("keyboar"); expectQuiet("completions off","a keyboar","keyboard");
+        tap("EN");
+    }
+
+    // The test editor can see the final character before the IME has read
+    // back the completed word. Wait for a round trip to the keyboard's UI
+    // thread before the fixture replaces the entire field for the next sample.
+    private void confirmTrainingWord(String followingLetter) {
+        touchWord(followingLetter);
+        findNode("Пробел").refresh();
+    }
+
+    // Disposable emulator. Run save and restore with a process restart between them.
+    private void testLearnedPhrases(String mode) throws IOException {
+        boolean restore = "restore".equals(mode);
+        String[] profile = {"Персонализация слов","Word personalization"};
+        String[] next = {"Подсказки следующего слова","Next-word suggestions"};
+        if (!restore) {
+            setSetupSwitch(false, "Автокоррекция", "Autocorrect");
+            setSetupSwitch(true, next);
+            setSetupSwitch(true, profile);
+        }
+        resetAndFocus(app.normal);
+        if ("EN".contentEquals(findNode("EN","RU").getText())) tap("EN");
+        if (!restore) {
+            // The profile should recover the prefix after two actual confirmations.
+            for (int i = 0; i < 2; i++) {
+                clear();
+                touchWord("созвон"); touchKey("Пробел"); confirmTrainingWord("а");
+            }
+            for (int i = 0; i < 2; i++) {
+                for (String end : new String[]{"файл", "адрес", "ссылку"}) {
+                    clear();
+                    touchWord("скинь"); touchKey("Пробел");
+                    touchWord("мне"); touchKey("Пробел");
+                    touchWord(end); touchKey("Пробел"); confirmTrainingWord("а");
+                    expect("скинь мне " + end + " а");
+                }
+            }
+        }
+        spaceAfter("скинь мне");
+        for (String word : new String[]{"файл", "адрес", "ссылку"}) findNode(NEXT_WORD + word);
+        SystemClock.sleep(350);
+        saveScreenshot("learned-phrase-" + mode + ".png");
+        resetAndFocus(app.normal);
+        touchWord("со");
+        findNode("Созвон");
+        SystemClock.sleep(350);
+        saveScreenshot("learned-prefix-" + mode + ".png");
+        tap("Созвон"); expect("Созвон ");
+        if (restore) {
+            setSetupSwitch(false, profile);
+            resetAndFocus(app.normal);
+            touchWord("со"); expectQuiet("paused personal completion", "Со", "Созвон");
+            setSetupSwitch(false, next);
+        }
+    }
+
     private void trainContinuation(EditText editor) {
         resetAndFocus(editor);
         for(int i=0;i<3;i++) {
             clear();
             touchWord("средний"); touchKey("Пробел");
             touchWord("балл"); touchKey("Пробел");
-            touchWord("ф"); // Confirm the last word by starting the next one.
+            confirmTrainingWord("ф");
             if(!"средний балл ф".equalsIgnoreCase(readText(editor)))
                 throw new AssertionError("Failed to type the training phrase");
         }

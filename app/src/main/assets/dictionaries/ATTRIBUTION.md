@@ -111,5 +111,45 @@ and entropy-pruned (`gain = c * log(p / (0.4 * backoff)) > 0`) into `HXTM` v3 (u
 with Russian `base('й') == code('й')` and `base('ё') == code('е')`) and `HXTR` v1 (trigrams linked to
 `HXTM` by SHA-256 prefix). Valid wordsets are front-coded and raw-deflate compressed into `HXVB` v1 pages.
 
-To regenerate and round-trip verify all assets with a diff report, run:
+The separate quantized word predictors `ru.context` and `en.context` are trained from the
+Tatoeba, DHPLT, HPLT and Leipzig web text above using `scripts/train-context.py` and the existing
+typing and next-word vocabularies. Distributed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+
+The Russian continuation model in typing/ru.next uses
+[ruGPT-3-small](https://huggingface.co/ai-forever/rugpt3small_based_on_gpt2/tree/a9307e696cd3c5b7f953ff4cb19d76a4d81821d5)
+from SberDevices. See assets/third-party/ruGPT-3-small-MIT-LICENSE.txt.
+The converter scripts/prepare-russian-continuations.py reduces the vocabulary to Russian
+input and outputs permitted by next-words.bin and quantizes the model to 4 bits per weight
+with a shared scale for each group of 64. Calibration uses the Leipzig web 2019 source
+listed above. The derived output vocabulary retains the continuation table's CC BY-SA 4.0 license.
+
+The index typing/ru.pieces maps the existing Russian typing vocabulary to ruGPT tokens.
+It is generated offline from ru.hextm and ru.next by scripts/prepare-russian-pieces.py.
+The index contains token IDs, conditional unigram costs and word boundaries.
+It is distributed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+
+The paired gesture weights in the APK are trained with scripts/train-gesture.py.
+Both use the [FUTO swipe-1 training split](https://huggingface.co/datasets/futo-org/swipe.futo.org/tree/d71bf5fd7f45b3e7c2ed2d76a21b0dbd3b4ba566),
+copyright (c) 2025 FUTO, MIT License. See assets/third-party/FUTO-swipe-MIT-LICENSE.txt.
+The Russian model also uses [NeuroSwipe training data, Yandex Cup 2023](https://disk.yandex.ru/d/IYiSpLob-zAxqg).
+The optional Russian gesture model in typing/ru.swipe is trained separately
+with scripts/russian-swipe/train.py using the training portion of NeuroSwipe.
+It contains quantized weights, aggregate word frequencies and extra spellings
+derived from the existing typing and swipe dictionaries and patterns for repeated laughter.
+The dictionary portion retains the terms of its sources above.
+Public redistribution terms for weights trained on NeuroSwipe have not been verified.
+The APK contains no raw gesture data.
+
+The shared Russian personalization weights in `typing/ru.style` were trained locally
+on numeric ranking examples from the following public sources.
+
+- [Russian IT Community Corpus](https://huggingface.co/datasets/wwewtech/russian-it-community-corpus/tree/33ea35a1123081d2c2172528d83ebee098601aa9), Russian IT Community Open Research Group, 2026. The card lists MIT and also includes a non-commercial research notice.
+- [Russian dialogues](https://huggingface.co/datasets/Den4ikAI/russian_dialogues/tree/94415c507af3bb878bd62448780209c8681deaaa), Denis Petrov, 2023, MIT as indicated by the dataset card.
+- [Tatoeba contributors](https://tatoeba.org/en/downloads), Russian detailed export of 2026-12-19, [CC BY 2.0 FR](https://creativecommons.org/licenses/by/2.0/fr/).
+
+The personal projection and motion corrections start empty and learn on the device.
+The shared ranker contains no chat messages, contributor names or stored user profiles.
+The scope of the non-commercial research notice for independently trained weights is unresolved.
+
+To regenerate and round-trip verify dictionary assets with a diff report, run:
 `python3 scripts/refresh-dictionaries.py <directory> --report <report.md>`

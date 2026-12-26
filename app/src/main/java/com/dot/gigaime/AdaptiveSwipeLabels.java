@@ -16,7 +16,7 @@ import java.util.Locale;
  *   <li>An untouched committed swipe ({@code length >= 3} letters, trace length {@code >= 1.2} pitch)
  *       confirmed once the next word starts without deletion;</li>
  *   <li>An explicit alternative chip tap from the top strip ({@code length >= 3} letters), using
- *       the raw swipe's original start/end coordinates paired with the chosen word's boundary letters.</li>
+ *       the original movement paired with the chosen word.</li>
  * </ol>
  */
 public final class AdaptiveSwipeLabels {
@@ -31,10 +31,11 @@ public final class AdaptiveSwipeLabels {
         final double endX, endY;
         final char firstLetter, lastLetter;
         final long committedAtMs;
+        final RussianSwipeAdapter.Sample sample;
 
         PendingSwipe(long geometryKey, double coordScale,
                      double startX, double startY, double endX, double endY,
-                     char firstLetter, char lastLetter, long committedAtMs) {
+                     char firstLetter, char lastLetter, long committedAtMs, RussianSwipeAdapter.Sample sample) {
             this.geometryKey = geometryKey;
             this.coordScale = coordScale;
             this.startX = startX;
@@ -44,6 +45,7 @@ public final class AdaptiveSwipeLabels {
             this.firstLetter = firstLetter;
             this.lastLetter = lastLetter;
             this.committedAtMs = committedAtMs;
+            this.sample = sample;
         }
 
         boolean expired(long nowMs) {
@@ -110,9 +112,10 @@ public final class AdaptiveSwipeLabels {
         PendingSwipe p = pending;
         pending = null;
         if (p == null || p.expired(nowMs) || p.geometryKey != plane.geometryKey) return false;
+        boolean learned = model.observePath(plane, p.sample, null);
         return model.recordSwipeAnchors(plane, p.coordScale,
             p.firstLetter, p.startX, p.startY,
-            p.lastLetter, p.endX, p.endY);
+            p.lastLetter, p.endX, p.endY) || learned;
     }
 
     /**
@@ -135,8 +138,8 @@ public final class AdaptiveSwipeLabels {
         if (rawTrace == null || rawTrace.size() < 2 || committedWord == null) return confirmedPrev;
         String low = committedWord.toLowerCase(Locale.ROOT);
         if (low.length() < MIN_WORD_LENGTH) return confirmedPrev;
-        char first = low.charAt(0);
-        char last = low.charAt(low.length() - 1);
+        char first = boundary(low.charAt(0));
+        char last = boundary(low.charAt(low.length() - 1));
         if (plane.slotOf(first) < 0 || plane.slotOf(last) < 0) return confirmedPrev;
 
         double traceLenPx = traceLength(rawTrace) / coordScale;
@@ -145,14 +148,12 @@ public final class AdaptiveSwipeLabels {
         SwipeDecoder.Point p0 = rawTrace.get(0);
         SwipeDecoder.Point p1 = rawTrace.get(rawTrace.size() - 1);
         pending = new PendingSwipe(plane.geometryKey, coordScale,
-            p0.x, p0.y, p1.x, p1.y, first, last, nowMs);
+            p0.x, p0.y, p1.x, p1.y, first, last, nowMs,
+            RussianSwipeAdapter.Sample.capture(plane, coordScale, rawTrace, low));
         return confirmedPrev;
     }
 
-    /**
-     * Rule 2: User explicitly tapped an alternative word in the top suggestion strip.
-     * Immediately learns the original raw swipe's start/end coordinates against the chosen word.
-     */
+    /** A deliberate replacement binds the movement to the user's choice. */
     public boolean onAlternativePicked(TouchPlane plane, String pickedWord, long nowMs) {
         if (protectedField || plane == null || pickedWord == null) {
             if (protectedField) clear();
@@ -163,13 +164,16 @@ public final class AdaptiveSwipeLabels {
         if (p == null || p.expired(nowMs) || p.geometryKey != plane.geometryKey) return false;
         String low = pickedWord.toLowerCase(Locale.ROOT);
         if (low.length() < MIN_WORD_LENGTH) return false;
-        char first = low.charAt(0);
-        char last = low.charAt(low.length() - 1);
+        char first = boundary(low.charAt(0));
+        char last = boundary(low.charAt(low.length() - 1));
         if (plane.slotOf(first) < 0 || plane.slotOf(last) < 0) return false;
+        boolean learned = model.observePath(plane, p.sample, low);
         return model.recordSwipeAnchors(plane, p.coordScale,
             first, p.startX, p.startY,
-            last, p.endX, p.endY);
+            last, p.endX, p.endY) || learned;
     }
+
+    private static char boundary(char c) { return c == 'ё' ? 'е' : c; }
 
     private static double traceLength(List<SwipeDecoder.Point> trace) {
         double dist = 0.0;

@@ -18,7 +18,9 @@ import java.util.function.ObjIntConsumer;
 final class SwipeDecoder {
     static final class Point {
         final float x, y;
-        Point(float x, float y) { this.x = x; this.y = y; }
+        final int elapsedMs; // time since finger down, or -1 for untimed paths and key centers
+        Point(float x, float y) { this(x, y, -1); }
+        Point(float x, float y, int elapsedMs) { this.x = x; this.y = y; this.elapsedMs = elapsedMs; }
         float sq(Point other) { float dx = x - other.x, dy = y - other.y; return dx * dx + dy * dy; }
     }
 
@@ -43,6 +45,7 @@ final class SwipeDecoder {
 
     private static final int STEPS = 20;
     private static final float MAX_PRIMARY_SCORE = .95f;
+    static final float STRIP_MARGIN = .48f;
     private static final float ANCHOR_WEIGHT = .39f;
     private static final float RU_EXTRA_FREQUENCY_WEIGHT = 3f;
     private static final float PERSONAL_WINDOW = .045f;
@@ -71,7 +74,7 @@ final class SwipeDecoder {
                 if (ch < charToKey.length) charToKey[ch] = i;
             }
             russian = keys.containsKey('е');
-            if (russian) charToKey['ё'] = charToKey['е'];
+            if (russian && charToKey['ё'] < 0) charToKey['ё'] = charToKey['е'];
             keyDist = new float[keyCount * keyCount];
             for (int i = 0; i < keyCount; i++) {
                 for (int j = 0; j < keyCount; j++) {
@@ -87,25 +90,24 @@ final class SwipeDecoder {
         final String[] words;
         final float[] freqBonus, pathLen;
         final byte[] pathKeys;
-        final int[] pathOffsets, bucketHead, nextInBucket;
+        final int[] pathOffsets, bucketStart;
 
         private BucketIndex(KeyGeometry geom, String[] words, float[] freqBonus, float[] pathLen,
-                            byte[] pathKeys, int[] pathOffsets, int[] bucketHead, int[] nextInBucket) {
+                            byte[] pathKeys, int[] pathOffsets, int[] bucketStart) {
             this.geom = geom;
             this.words = words;
             this.freqBonus = freqBonus;
             this.pathLen = pathLen;
             this.pathKeys = pathKeys;
             this.pathOffsets = pathOffsets;
-            this.bucketHead = bucketHead;
-            this.nextInBucket = nextInBucket;
+            this.bucketStart = bucketStart;
         }
 
         private static final class Builder {
             final KeyGeometry geom;
             String[] words;
             float[] freqBonus, pathLen;
-            int[] pathOffsets, bucketHead, nextInBucket;
+            int[] pathOffsets, bucketStart;
             byte[] pathKeys;
             int[] tempKeys = new int[64];
             int n, pPos;
@@ -117,10 +119,8 @@ final class SwipeDecoder {
                 freqBonus = new float[cap];
                 pathLen = new float[cap];
                 pathOffsets = new int[cap + 1];
-                nextInBucket = new int[cap];
                 pathKeys = new byte[Math.max(64, cap * 8)];
-                bucketHead = new int[geom.keyCount * geom.keyCount];
-                Arrays.fill(bucketHead, -1);
+                bucketStart = new int[geom.keyCount * geom.keyCount + 1];
             }
 
             boolean add(String word, int count) {
@@ -152,7 +152,6 @@ final class SwipeDecoder {
                     freqBonus = Arrays.copyOf(freqBonus, nextCap);
                     pathLen = Arrays.copyOf(pathLen, nextCap);
                     pathOffsets = Arrays.copyOf(pathOffsets, nextCap + 1);
-                    nextInBucket = Arrays.copyOf(nextInBucket, nextCap);
                 }
                 if (pPos + m > pathKeys.length) {
                     pathKeys = Arrays.copyOf(pathKeys, Math.max(pathKeys.length * 2, pPos + m));
@@ -171,24 +170,37 @@ final class SwipeDecoder {
                 pPos += m;
                 pathOffsets[n + 1] = pPos;
                 int bucket = tempKeys[0] * kc + tempKeys[m - 1];
-                nextInBucket[n] = bucketHead[bucket];
-                bucketHead[bucket] = n;
+                ++bucketStart[bucket];
                 n++;
                 return true;
             }
 
             BucketIndex build() {
                 if (n == 0) return null;
-                return new BucketIndex(
-                    geom,
-                    n == words.length ? words : Arrays.copyOf(words, n),
-                    n == freqBonus.length ? freqBonus : Arrays.copyOf(freqBonus, n),
-                    n == pathLen.length ? pathLen : Arrays.copyOf(pathLen, n),
-                    pPos == pathKeys.length ? pathKeys : Arrays.copyOf(pathKeys, pPos),
-                    n + 1 == pathOffsets.length ? pathOffsets : Arrays.copyOf(pathOffsets, n + 1),
-                    bucketHead,
-                    n == nextInBucket.length ? nextInBucket : Arrays.copyOf(nextInBucket, n)
-                );
+                // Store all words with the same initial and final keys next to
+                // one another, including their paths. Decoding can then scan
+                // contiguous slices without following a chain across the heap.
+                for (int i = 1; i < bucketStart.length; ++i) bucketStart[i] += bucketStart[i - 1];
+                int[] order = new int[n];
+                for (int i = n - 1; i >= 0; --i) {
+                    int first = pathKeys[pathOffsets[i]] & 255;
+                    int last = pathKeys[pathOffsets[i + 1] - 1] & 255;
+                    order[--bucketStart[first * geom.keyCount + last]] = i;
+                }
+                BucketIndex index = new BucketIndex(geom, new String[n], new float[n], new float[n],
+                    new byte[pPos], new int[n + 1], bucketStart);
+                int pos = 0;
+                for (int i = 0; i < n; ++i) {
+                    int source = order[i];
+                    index.words[i] = words[source];
+                    index.freqBonus[i] = freqBonus[source];
+                    index.pathLen[i] = pathLen[source];
+                    int from = pathOffsets[source], count = pathOffsets[source + 1] - from;
+                    System.arraycopy(pathKeys, from, index.pathKeys, pos, count);
+                    pos += count;
+                    index.pathOffsets[i + 1] = pos;
+                }
+                return index;
             }
         }
 
@@ -202,8 +214,12 @@ final class SwipeDecoder {
         }
 
         static BucketIndex fromTable(KeyGeometry geom, WordTable source, WordTable skipIfBetter) {
+            return fromTable(geom, source, skipIfBetter, WordTable.EMPTY);
+        }
+
+        static BucketIndex fromTable(KeyGeometry geom, WordTable source, WordTable skipIfBetter, WordTable extra) {
             if (source == null || source.isEmpty() || geom.keyCount == 0) return null;
-            Builder b = new Builder(geom, source.size());
+            Builder b = new Builder(geom, source.size() + extra.size());
             String[] keys = source.keys;
             int[] weights = source.weights;
             for (int i = 0; i < keys.length; i++) {
@@ -212,6 +228,10 @@ final class SwipeDecoder {
                 int weight = weights[i];
                 if (skipIfBetter != null && skipIfBetter.weightOf(w) >= weight) continue;
                 b.add(w, weight);
+            }
+            for (int i = 0; i < extra.keys.length; ++i) {
+                String word = extra.keys[i];
+                if (word != null && !source.contains(word)) b.add(word, extra.weights[i]);
             }
             return b.build();
         }
@@ -259,6 +279,10 @@ final class SwipeDecoder {
 
     private final KeyGeometry geom;
     private final BucketIndex baseIndex;
+    private final GestureModel gesture;
+    private final PrefixBeam search;
+    private final GestureModel.Layout layout;
+    private final RussianSwipeModel.Layout russianLayout;
     private final WordTable builtInWeights;
     private volatile CustomSnapshot custom = new CustomSnapshot(WordTable.EMPTY, null, WordTable.EMPTY, null);
     private Set<String> cachedSet;
@@ -266,15 +290,30 @@ final class SwipeDecoder {
 
     SwipeDecoder(List<Entry> entries, Map<Character, Point> keys) {
         this.geom = new KeyGeometry(keys);
+        this.gesture = null;
+        this.search = null;
+        this.layout = null;
+        this.russianLayout = null;
         WordTable.Builder wb = new WordTable.Builder(entries.size());
         this.baseIndex = BucketIndex.fromEntries(geom, entries, wb);
         this.builtInWeights = wb.build();
     }
 
     SwipeDecoder(WordTable builtIn, Map<Character, Point> keys) {
+        this(builtIn, keys, null);
+    }
+
+    SwipeDecoder(WordTable builtIn, Map<Character, Point> keys, GestureModel gesture) {
         this.geom = new KeyGeometry(keys);
+        this.gesture = gesture;
+        this.layout = gesture == null ? null : new GestureModel.Layout(geom.keyX, geom.keyY, geom.russian);
+        this.russianLayout = gesture != null && gesture.russian != null && geom.russian
+            ? RussianSwipeModel.Layout.create(keys) : null;
         this.builtInWeights = builtIn == null ? WordTable.EMPTY : builtIn;
-        this.baseIndex = BucketIndex.fromTable(geom, this.builtInWeights, null);
+        this.baseIndex = BucketIndex.fromTable(geom, this.builtInWeights, null,
+            russianLayout == null ? WordTable.EMPTY : gesture.russian.extra);
+        this.search = baseIndex == null || gesture == null ? null
+            : new PrefixBeam(geom.keyCount, baseIndex.pathKeys, baseIndex.pathOffsets);
     }
 
     boolean isPrepared(WordTable customBase, WordTable customAdded) {
@@ -338,6 +377,24 @@ final class SwipeDecoder {
         WordTable.Builder out = new WordTable.Builder(131072);
         mergeInto(conversations, general, modern, russian, out::putMax);
         return out.build();
+    }
+
+    // The local typing dictionary also contains inflections and longer
+    // technical terms absent from the swipe sources. Only admit full words.
+    // Preserve all existing weights and leave short, ambiguous forms alone.
+    static WordTable withTypingVocabulary(WordTable original, TypingModel model) {
+        if (model == null || original.isEmpty()) return original;
+        WordTable.Builder words = new WordTable.Builder(original.size() + model.wordCount() / 4);
+        words.putAll(original);
+        boolean ru = model.isRussian();
+        for (int id = 0; id < model.wordCount() && words.size() < WordLexicon.CAP; id++) {
+            if (model.length(id) < 6 || model.isBlocked(id)) continue;
+            String word = model.text(id);
+            if (original.contains(word) || WordLexicon.normalize(word, ru) == null) continue;
+            int weight = (int) Math.round(Math.exp(Math.min(7, 16 - model.unigramCost(id))));
+            words.putMax(word, Math.max(1, weight));
+        }
+        return words.build();
     }
 
     private static void mergeInto(Reader conversations, Reader general, Reader modern,
@@ -414,9 +471,13 @@ final class SwipeDecoder {
     private static final class Match {
         final BucketIndex index;
         final int idx;
-        final float approximate, anchor, lengthPenalty, frequency;
-        float score, contextAdj;
-        Match(BucketIndex index, int idx, float approximate, float anchor, float lengthPenalty, float frequency) {
+        final float approximate, anchor, lengthPenalty, frequency, straight;
+        // Filtered entries stay out of both the ranked list and the strip.
+        float score = Float.POSITIVE_INFINITY;
+        float contextAdj, geometry, spellingAdjustment;
+        boolean additional;
+        Match(BucketIndex index, int idx, float approximate, float anchor, float lengthPenalty, float frequency, float straight) {
+            this.straight = straight;
             this.index = index;
             this.idx = idx;
             this.approximate = approximate;
@@ -426,7 +487,20 @@ final class SwipeDecoder {
         }
 
         String word() { return index.words[idx]; }
-        float geometryCost() { return score + frequency - contextAdj; }
+
+        boolean samePath(Match other) {
+            int from = index.pathOffsets[idx], to = index.pathOffsets[idx + 1];
+            int start = other.index.pathOffsets[other.idx];
+            if (to - from != other.index.pathOffsets[other.idx + 1] - start) return false;
+            while (from < to) if (index.pathKeys[from++] != other.index.pathKeys[start++]) return false;
+            return true;
+        }
+
+        float endDistance(Point last) {
+            int key = index.pathKeys[index.pathOffsets[idx + 1] - 1] & 255;
+            float dx = index.geom.keyX[key] - last.x, dy = index.geom.keyY[key] - last.y;
+            return dx * dx + dy * dy;
+        }
     }
 
     String decode(List<Point> trace) {
@@ -457,9 +531,28 @@ final class SwipeDecoder {
     Result rankWithContext(List<Point> trace, WordTable customBase, WordTable customAdded,
                            TypingModel model, TrigramModel trigrams, int prev2Idx, int prev1Idx,
                            WordProfile profile) {
+        return rankWithContext(trace, customBase, customAdded, model, trigrams, prev2Idx, prev1Idx, profile, null);
+    }
+
+    Result rankWithContext(List<Point> trace, WordTable customBase, WordTable customAdded,
+                           TypingModel model, TrigramModel trigrams, int prev2Idx, int prev1Idx,
+                           WordProfile profile, ContextModel.Query query) {
         if (trace.size() < 2 || geom.keyCount == 0) return Result.EMPTY;
         float tracedLength = length(trace);
-        if (tracedLength < .52f) return Result.EMPTY;
+        if (!Float.isFinite(tracedLength) || tracedLength < .52f) return Result.EMPTY;
+        GestureModel.Evidence classic = gesture == null ? null : gesture.evaluate(layout, trace);
+        GestureModel.Evidence russian = null;
+        float[] encoded = null;
+        int corners = classic == null ? 0 : cornerStrength(trace);
+        if (classic != null && corners < 2 && russianLayout != null && model != null && model.isRussian()) {
+            encoded = gesture.russian.evaluate(russianLayout, trace);
+            russian = RussianSwipeModel.emissions(encoded, geom.charToKey, classic);
+        }
+        GestureModel.Evidence evidence = russian == null ? classic : russian;
+        // When a corner is crossed between sparse samples, a hard key-visit mask
+        // can lose the correct word. Keep the geometric search in that case.
+        boolean sharp = russian == null && corners != 0;
+        GestureModel.Evidence filter = sharp ? null : evidence;
         Point[] observed = resample(trace, tracedLength);
         Point first = observed[0], last = observed[STEPS - 1];
         int kc = geom.keyCount;
@@ -470,52 +563,103 @@ final class SwipeDecoder {
             float dx0 = geom.keyX[k] - first.x, dy0 = geom.keyY[k] - first.y;
             float a = dx0 * dx0 + dy0 * dy0;
             startSq[k] = a;
-            if (!(a > 2.12f)) validStarts[ns++] = k;
+            if (a <= 2.12f) validStarts[ns++] = k;
             float dx1 = geom.keyX[k] - last.x, dy1 = geom.keyY[k] - last.y;
             float b = dx1 * dx1 + dy1 * dy1;
+            if (filter != null) b = liftCost(k, trace, b);
             endSq[k] = b;
-            if (!(b > 2.12f)) validEnds[ne++] = k;
+            if (b <= 2.12f) validEnds[ne++] = k;
         }
         if (ns == 0 || ne == 0) return Result.EMPTY;
-        final int shortlistSize = 32;
+        // On a smooth stroke the independent prefix beam supplies candidates
+        // beyond this small geometric shortlist, including overshot endings.
+        final int shortlistSize = evidence == null ? 32 : filter == null || search == null ? 48 : 20;
         PriorityQueue<Match> shortlist = new PriorityQueue<>(shortlistSize,
             Comparator.comparingDouble((Match a) -> a.approximate).reversed());
         float[] shape = new float[STEPS * 2];
         CustomSnapshot snap = prepare(customBase, customAdded);
         scanIndex(baseIndex, observed, tracedLength, startSq, endSq, validStarts, ns, validEnds, ne,
-            shortlist, shortlistSize, shape);
+            shortlist, shortlistSize, shape, filter);
         scanIndex(snap.baseIndex, observed, tracedLength, startSq, endSq, validStarts, ns, validEnds, ne,
-            shortlist, shortlistSize, shape);
+            shortlist, shortlistSize, shape, filter);
         scanIndex(snap.addedIndex, observed, tracedLength, startSq, endSq, validStarts, ns, validEnds, ne,
-            shortlist, shortlistSize, shape);
+            shortlist, shortlistSize, shape, filter);
 
+        if (filter != null && search != null) {
+            // Long Russian words can lose the correct ending after just one
+            // uncertain turn. Widen only the search for these longer strokes.
+            int width = !geom.russian || tracedLength < 8 ? 64 : tracedLength < 16 ? 128 : 256;
+            if (russian != null) {
+                addNeuralPaths(shortlist, search.search(classic, 64), observed, shape, tracedLength, startSq, endSq);
+            }
+            addNeuralPaths(shortlist, search.search(filter, width), observed, shape, tracedLength, startSq, endSq);
+            if (geom.russian && model != null && model.isRussian()) {
+                int[] extra = query != null && query.russian != null ? query.russian.swipeIds
+                    : prev1Idx < 0 && russian == null ? model.commonSwipeIds : null;
+                if (extra != null) addLanguagePaths(shortlist, extra, model, observed, shape, tracedLength, startSq, endSq);
+            }
+        }
         final int maxSlots = 7; // top 1..3 for strip + up to 6 runner-ups for retroactive repair
         Match[] ranked = new Match[maxSlots];
         int count = 0;
         // Locally align timing/curve shortcuts only for shortlisted candidates, not the whole lexicon.
         float[] prev = new float[STEPS + 1], next = new float[STEPS + 1];
-        boolean useContext = model != null && prev1Idx >= 0;
+        float bestPath = Float.POSITIVE_INFINITY;
+        for (Match m : shortlist) {
+            m.index.resampleWord(m.idx, shape);
+            float warped = warp(observed, shape, prev, next);
+            m.geometry = filter == null
+                ? m.anchor + m.lengthPenalty + .36f * m.straight + .64f * warped
+                : m.anchor + .30f * m.lengthPenalty + .15f * m.straight + .85f * warped;
+            if (geom.russian && m.index == baseIndex) m.geometry += repeatJoinCost(m.word(), trace);
+            bestPath = Math.min(bestPath, m.geometry);
+        }
+        // A crisp path through the key centers is stronger evidence than language priors.
+        // Fade in the learned score only as the stroke becomes ambiguous.
+        float blend = evidence == null ? 0f : Math.min(1f, Math.max(0f, (bestPath - .018f) / .055f));
         for (Match m : shortlist) {
             String word = m.word();
             boolean isCustom = m.index != baseIndex;
             if (model != null && !isCustom && model.isBlocked(word)) continue;
-            m.index.resampleWord(m.idx, shape);
-            float warped = warp(observed, shape, prev, next);
-            float straightMean = m.approximate - m.anchor - m.lengthPenalty + m.frequency;
-            float contextAdj = 0f;
-            if (useContext) {
-                int wIdx = model.indexOf(word);
-                if (wIdx >= 0) {
-                    double uni = model.unigramCost(wIdx);
-                    double lm = model.languageCost(prev2Idx, prev1Idx, wIdx, trigrams);
-                    double gain = Math.max(CONTEXT_GAIN_MIN, Math.min(CONTEXT_GAIN_MAX, uni - lm));
-                    contextAdj = -(float) (CONTEXT_LM_SCALE * gain);
-                }
+            if (!isCustom && model != null && geom.russian && unsupportedYoVariant(word, model, snap)) continue;
+            int wIdx = model != null && (prev1Idx >= 0 || blend > 0) ? model.indexOf(word) : -1;
+            double uni = wIdx >= 0 ? model.unigramCost(wIdx) : isCustom ? 10 : 16;
+            if (wIdx >= 0 && prev1Idx >= 0) {
+                double lm = model.languageCost(prev2Idx, prev1Idx, wIdx, trigrams);
+                double gain = Math.max(CONTEXT_GAIN_MIN, Math.min(CONTEXT_GAIN_MAX, uni - lm));
+                m.contextAdj = -(float) (CONTEXT_LM_SCALE * gain);
             }
-            float total = m.anchor + m.lengthPenalty + .36f * straightMean + .64f * warped - m.frequency + contextAdj;
-            if (geom.russian && !isCustom) total += repeatJoinCost(word, trace);
+            float total = m.geometry - m.frequency;
+            if (blend > 0) {
+                float learned = russian == null
+                    ? gestureCost(m, evidence, model != null, (float) uni, sharp, wIdx < 0 && !isCustom)
+                    : russianCost(m, classic, russian, (float) uni, isCustom);
+                float trust = sharp ? (geom.russian ? .65f : .82f) : 1f;
+                total += trust * blend * (learned - total);
+                if (geom.russian && russian == null && !sharp && !isCustom)
+                    total -= blend * gesture.russianBonus(model, wIdx);
+                if (query != null && wIdx >= 0) {
+                    // Both language estimates use the last words. Interpolate
+                    // instead of counting the same collocation twice.
+                    float lift = Math.max(-2f, Math.min(5f, query.lift(wIdx)));
+                    float weight = blend * (sharp ? .45f : 1f);
+                    float combined = geom.russian ? .55f * m.contextAdj - .028f * lift
+                                                   : .45f * m.contextAdj - .022f * lift;
+                    m.contextAdj += weight * (combined - m.contextAdj);
+                    if (geom.russian && query.russian != null) {
+                        // Compare against the word's usual popularity. Context
+                        // may break a tie, but cannot outweigh an exact trace.
+                        // Keep a context-free share for topic changes and for a
+                        // preceding word that may itself have been misrecognized.
+                        double liftRatio = Math.exp(Math.min(8., uni - query.russian.wordCost(wIdx)));
+                        float gain = (float) Math.log(.65 + .35 * liftRatio);
+                        m.contextAdj -= weight * (.70f * m.contextAdj + .034f * gain);
+                    }
+                }
+                if (m.additional && (query == null || query.russian == null)) total += .015f;
+            }
+            total += m.contextAdj;
             m.score = total;
-            m.contextAdj = contextAdj;
             int duplicate = 0;
             while (duplicate < count && !word.equals(ranked[duplicate].word())) duplicate++;
             if (duplicate < count && total >= ranked[duplicate].score) continue;
@@ -529,16 +673,35 @@ final class SwipeDecoder {
             if (duplicate == count && count < maxSlots) count++;
         }
         if (count == 0 || ranked[0].score >= MAX_PRIMARY_SCORE) return Result.EMPTY;
+        if (russian != null && blend > 0 && count > 1)
+            compareSpellings(ranked, count, encoded, blend);
         int stripCount = 1;
-        float stripLimit = Math.max(MAX_PRIMARY_SCORE, ranked[0].score + .48f);
+        float stripLimit = Math.max(MAX_PRIMARY_SCORE, ranked[0].score + STRIP_MARGIN);
         while (stripCount < 3 && stripCount < count && ranked[stripCount].score <= stripLimit) stripCount++;
 
         int runnerCap = 0;
         float runnerLimit = Math.max(1.15f, ranked[0].score + .60f);
         for (int i = 1; i < count && ranked[i].score <= runnerLimit; i++) runnerCap++;
-        if (stripCount > 1) promotePrimary(ranked, stripCount, snap, profile);
+        if (stripCount > 1) {
+            String previous = null;
+            if (profile != null && model != null && prev1Idx >= 0) {
+                previous = model.text(prev1Idx);
+                if (prev2Idx >= 0) previous = model.text(prev2Idx) + " " + previous;
+            }
+            RussianStyleModel.Prediction personal = null;
+            if (russian != null && blend > .10f && profile != null && profile.styleCount() >= RussianStyleModel.MIN_WORDS
+                    && ranked[1].score - ranked[0].score <= .10f) {
+                personal = profile.prediction(model, prev2Idx < 0 ? null : model.text(prev2Idx),
+                    prev1Idx < 0 ? null : model.text(prev1Idx), -1, query, builtInWeights);
+            }
+            promotePrimary(ranked, stripCount, snap, profile, previous, 1f - blend, personal,
+                russian != null && blend >= .5f);
+        }
         String[] stripWords = new String[stripCount];
         for (int i = 0; i < stripCount; i++) stripWords[i] = ranked[i].word();
+        if (stripCount == 3 && ranked[0].samePath(ranked[1]) && ranked[0].samePath(ranked[2])) {
+            offerDistinctEnding(stripWords, ranked[0], shortlist, stripLimit, last);
+        }
         String[] runnerUps = new String[runnerCap];
         float[] runnerDeltas = new float[runnerCap];
         for (int i = 0; i < runnerCap; i++) {
@@ -546,6 +709,160 @@ final class SwipeDecoder {
             runnerDeltas[i] = Math.max(0f, ranked[i + 1].score - ranked[0].score);
         }
         return new Result(stripWords, runnerUps, runnerDeltas);
+    }
+
+    // Repeated letters and е/ё can fill all slots with one physical path.
+    // If the user lifted closer to another ending, expose it without changing
+    // the primary or the scores kept for retroactive repair.
+    private static void offerDistinctEnding(String[] strip, Match primary, Iterable<Match> pool,
+                                            float limit, Point last) {
+        float primaryDistance = primary.endDistance(last);
+        Match choice = null;
+        float best = Float.POSITIVE_INFINITY;
+        // The seven repair candidates may themselves be dominated by one
+        // physical path. All words in this pool have already been scored.
+        for (Match candidate : pool) {
+            if (!(candidate.score <= limit)) continue;
+            float distance = candidate.endDistance(last);
+            if (distance >= primaryDistance) continue;
+            float cost = candidate.geometry + ANCHOR_WEIGHT * distance;
+            if (cost < best || (cost == best && choice != null && candidate.score < choice.score)) {
+                choice = candidate;
+                best = cost;
+            }
+        }
+        if (choice != null) {
+            strip[2] = strip[1];
+            strip[1] = choice.word();
+        }
+    }
+
+    // A single abrupt sample often just means a missed point. Multiple
+    // abrupt turns or one strong reversal favor the geometric path instead.
+    private static int cornerStrength(List<Point> trace) {
+        Point last = trace.get(0);
+        float dx = 0, dy = 0, previous = 0;
+        int corners = 0;
+        for (int i = 1; i < trace.size(); i++) {
+            Point p = trace.get(i);
+            float x = p.x - last.x, y = p.y - last.y;
+            float length = (float) Math.sqrt(x * x + y * y);
+            if (length < .01f) continue;
+            // min(segment lengths) * (1 - cos(turn)), measured in keyboard units.
+            float turn = Math.min(previous, length) - (dx * x + dy * y) / Math.max(previous, length);
+            if (turn > .32f || (turn > .20f && ++corners == 2)) return 2;
+            previous = length;
+            dx = x;
+            dy = y;
+            last = p;
+        }
+        return corners;
+    }
+
+    // A flick can cross the intended key just before lift-off. Only consider the
+    // tail and charge for the remaining travel, so an earlier pass cannot win for free.
+    private float liftCost(int key, List<Point> trace, float endDistance) {
+        float travel = 0;
+        for (int i = trace.size() - 2; i >= 0; i--) {
+            Point p = trace.get(i);
+            travel += (float) Math.sqrt(p.sq(trace.get(i + 1)));
+            if (travel > 2.4f) break;
+            float dx = geom.keyX[key] - p.x, dy = geom.keyY[key] - p.y;
+            endDistance = Math.min(endDistance, dx * dx + dy * dy + .10f * travel * travel + .02f);
+        }
+        return endDistance;
+    }
+
+    // Both networks score the same sequence of physical keys. The first
+    // models positional error, the second recognizes ordered Russian letters.
+    // Log compression keeps one missed key from eliminating an entire word.
+    private float russianCost(Match match, GestureModel.Evidence classic, GestureModel.Evidence russian,
+                              float unigram, boolean customWord) {
+        int start = match.index.pathOffsets[match.idx], end = match.index.pathOffsets[match.idx + 1];
+        int keys = end - start;
+        float ellipse = classic.cost(match.index.pathKeys, start, end);
+        float sequence = russian.cost(match.index.pathKeys, start, end);
+        float support = customWord ? 5.f : gesture.russian.logFrequency(match.word());
+        double spatial = 5 * Math.log1p(ellipse / 5.);
+        double letters = 5 * Math.log1p(sequence / 5.);
+        double shape = Math.log1p(2 * match.geometry);
+        int repeat = match.word().length() - keys;
+        double frequency = match.frequency / .011f;
+        double cost = .61 * spatial + .74 * letters + 1.50 * shape - 1.34 * keys
+            + .45 * repeat - .54 * support - .10 * frequency;
+        // The second pass has already learned a word prior. Reduce the
+        // overlapping letter and frequency terms if that pass runs.
+        double compare = .59 * spatial + .265 * sequence - .17 * letters + shape - 1.29 * keys
+            + .74 * repeat - .42 * support - .08 * frequency - .05 * unigram;
+        match.spellingAdjustment = (float) (compare - cost);
+        return .25f + .035f * (float) cost;
+    }
+
+    private void compareSpellings(Match[] ranked, int count, float[] encoded, float blend) {
+        if (ranked[1].score - ranked[0].score > .20f) return;
+        int n = 0;
+        while (n < Math.min(count, 5) && ranked[n].score - ranked[0].score <= .29f) {
+            if (ranked[n].index != baseIndex) return;
+            ++n;
+        }
+        String[] choices = new String[n];
+        for (int i = 0; i < n; ++i) choices[i] = ranked[i].word();
+        float[] costs = gesture.russian.spellingCosts(encoded, choices);
+        if (costs == null) return;
+        float first = ranked[0].score;
+        for (int i = 0; i < n; ++i) {
+            Match m = ranked[i];
+            double spelling = 2.55 * Math.log1p(costs[i] / 5.) + .02 * costs[i];
+            float delta = .035f * blend * (float) (m.spellingAdjustment + spelling);
+            m.score += Math.max(-.18f, Math.min(.18f, delta));
+        }
+        // The spelling pass changes ordering, not the acceptance threshold.
+        float offset = ranked[0].score - first;
+        for (int i = 0; i < n; ++i) ranked[i].score -= offset;
+        for (int i = 1; i < count; ++i) {
+            Match m = ranked[i];
+            int pos = i;
+            while (pos > 0 && m.score < ranked[pos - 1].score) {
+                ranked[pos] = ranked[pos - 1];
+                --pos;
+            }
+            ranked[pos] = m;
+        }
+    }
+
+    private float gestureCost(Match match, GestureModel.Evidence evidence, boolean hasModel, float unigram,
+                              boolean sharp, boolean missing) {
+        int start = match.index.pathOffsets[match.idx], end = match.index.pathOffsets[match.idx + 1];
+        float keys = end - start;
+        float ctc = evidence.cost(match.index.pathKeys, start, end);
+        float frequency = match.frequency / .011f;
+        // A sparse sample can straddle a corner. Preserve the linear geometry
+        // score for these paths and when the language model is unavailable.
+        if (sharp || !hasModel) {
+            float cost = ctc - 3f * keys + (geom.russian ? 16f : 6f) * match.geometry;
+            if (!hasModel) cost += 10f - 1.35f * frequency;
+            else if (geom.russian) cost += .7f * unigram - 1.2f * frequency;
+            else cost += 1.1f * unigram - .35f * frequency;
+            return .20f + .026f * cost;
+        }
+
+        // Calibrated on separate development strokes. Compress the tail of
+        // each cost and account for the per-key cost of longer CTC paths.
+        float motion = 8f * (float) Math.log1p(ctc / 8f);
+        float path = (float) Math.log1p(2f * match.geometry);
+        float length = (float) Math.log(keys);
+        // A conversational frequency and a corpus unigram describe
+        // different usage. Their contribution changes for rare words.
+        float common = Math.max(0, frequency - 7);
+        float rare = Math.max(0, unigram - 12);
+        float cost = geom.russian
+            ? 1.20f * motion + 2.13f * path - 1.11f * keys - 1.15f * length
+                - .27f * frequency - .34f * common + .12f * unigram + .14f * rare
+            : 1.10f * motion + 2.82f * path - 1.39f * keys - 1.41f * length
+                - .27f * Math.min(frequency, 7) + .82f * unigram - .28f * rare;
+        // An explicitly saved spelling is legitimate even without a corpus id.
+        if (missing) cost += geom.russian ? .40f : .32f;
+        return .20f + .035f * cost;
     }
 
     // Extra path length from jitter on "что" can resemble "что-то". For a repeated ending,
@@ -572,10 +889,25 @@ final class SwipeDecoder {
         return Math.min(.20f, .011f * (float) Math.log1p(count));
     }
 
-    private void promotePrimary(Match[] ranked, int stripCount, CustomSnapshot custom, WordProfile profile) {
+    // The broad swipe dictionary includes misspellings such as "привёт".
+    // Never let one inherit the new prior for the much more common spelling
+    // on the same keys. Keep real homographs and explicit dictionary entries.
+    private boolean unsupportedYoVariant(String word, TypingModel model, CustomSnapshot custom) {
+        if (geom.charToKey['ё'] != geom.charToKey['е'] || word.indexOf('ё') < 0
+                || custom.base.contains(word) || custom.added.contains(word)) return false;
+        String plain = word.replace('ё', 'е');
+        int count = builtInWeights.weightOf(word);
+        if (count < 1 || builtInWeights.weightOf(plain) <= 10_000L * count
+                || model.indexOf(word) >= 0 || model.indexOf(plain) < 0) return false;
+        return model.unambiguousYo() == null || !word.equals(model.unambiguousYo().restore(plain));
+    }
+
+    private void promotePrimary(Match[] ranked, int stripCount, CustomSnapshot custom, WordProfile profile,
+                                String previous, float legacyWeight, RussianStyleModel.Prediction personal,
+                                boolean russianMotion) {
         // The extra Russian frequency credit applies only to built-ins. An exact path or
         // strong context caps the credit, even when the alternative is far more common.
-        float maxCredit = geom.russian ? Math.max(0f, ranked[0].score + ranked[0].frequency) : 0f;
+        float maxCredit = geom.russian ? legacyWeight * Math.max(0f, ranked[0].score + ranked[0].frequency) : 0f;
         for (int i = 0; i < stripCount && maxCredit > 0; i++) {
             String word = ranked[i].word();
             if (custom.base.contains(word) || custom.added.contains(word)) maxCredit = 0;
@@ -591,14 +923,48 @@ final class SwipeDecoder {
         }
         if (profile != null) {
             Match leader = ranked[winner];
+            // Only already accepted near ties can move. Keep the primary and
+            // both alternatives still available to the user and to undo.
+            if (personal != null) personal.consider(3.);
+            double reference = Double.NaN;
+            float affinity = personal == null ? 0 : profile.affinity(leader.word());
             for (int i = 0; i < stripCount && ranked[i].score < MAX_PRIMARY_SCORE; i++) {
                 Match candidate = ranked[i];
-                // A close total alone can hide a poor path offset by high dictionary frequency.
-                if (candidate == leader || Math.abs(candidate.score - leader.score) > PERSONAL_WINDOW
-                        || candidate.geometryCost() - leader.geometryCost() > PERSONAL_WINDOW
-                        || candidate.contextAdj - leader.contextAdj > PERSONAL_WINDOW) continue;
-                float score = primaryCost(candidate, ranked[0], maxCredit)
-                    - profile.swipeBonus(leader.word(), candidate.word());
+                if (candidate == leader || candidate.contextAdj - leader.contextAdj > PERSONAL_WINDOW) continue;
+                float margin = Math.abs(candidate.score - leader.score);
+                float geometry = candidate.geometry - leader.geometry;
+                boolean close = margin <= PERSONAL_WINDOW && geometry <= PERSONAL_WINDOW;
+                float credit = close ? profile.swipeBonus(leader.word(), candidate.word(), previous) : 0;
+                if (personal != null && margin <= .10f && geometry <= 1f
+                        && leader.index == baseIndex && candidate.index == baseIndex) {
+                    float other = profile.affinity(candidate.word());
+                    if (affinity > 0 || other > 0) {
+                        if (Double.isNaN(reference)) reference = styleLift(personal, leader, 0);
+                        double learned = styleLift(personal, candidate, margin) - reference;
+                        double delta = .10 * (other - affinity) + .010 * learned;
+                        float scale = (1 - legacyWeight) * (previous == null ? 1f : .83f);
+                        float choice = profile.swipeBonus(leader.word(), candidate.word(), previous)
+                            - .022f * (other - affinity);
+                        credit = scale * (float) Math.max(-.10, Math.min(.10, delta + choice));
+                    }
+                }
+                if (russianMotion && margin < .14f && leader.index == baseIndex && candidate.index == baseIndex) {
+                    float picked = profile.explicitPreference(leader.word(), candidate.word());
+                    if (picked > 0) {
+                        // A correction against a large population prior is stronger
+                        // evidence than choosing an already common spelling. Do not
+                        // generalize that correction to a clearly different gesture.
+                        float population = gesture.russian.logFrequency(leader.word())
+                            - gesture.russian.logFrequency(candidate.word());
+                        float benefit = .012f + .026f * Math.max(-.5f, Math.min(4f, population))
+                            - .065f * Math.max(-.18f, Math.min(.18f, geometry));
+                        credit = geometry > .45f ? 0f : Math.max(0, Math.min(.14f,
+                            benefit * Math.min(1.25f, 2.25f * picked)));
+                    } else if (picked < 0) {
+                        credit = Math.min(credit, 0);
+                    }
+                }
+                float score = primaryCost(candidate, ranked[0], maxCredit) - credit;
                 if (score < best) {
                     best = score;
                     winner = i;
@@ -612,18 +978,85 @@ final class SwipeDecoder {
         ranked[0] = primary;
     }
 
+    // The Russian path cost is expressed in .035 units per natural-log
+    // probability. The neural head sees the relative evidence for each rival.
+    private static double styleLift(RussianStyleModel.Prediction personal, Match match, float margin) {
+        String word = match.word();
+        return personal.lift(word, personal.model.indexOf(word), 3 + margin / .035, false);
+    }
+
     private static float primaryCost(Match candidate, Match first, float maxCredit) {
         float extra = RU_EXTRA_FREQUENCY_WEIGHT * Math.max(0f, candidate.frequency - first.frequency);
         return candidate.score - Math.min(maxCredit, extra);
     }
 
-    private static void scanIndex(BucketIndex bi, Point[] observed, float tracedLength,
+    private static float straightCost(BucketIndex index, int idx, float[] shape, Point[] observed) {
+        index.resampleWord(idx, shape);
+        float sum = 0;
+        for (int i = 1; i < STEPS - 1; i++) {
+            float dx = shape[i * 2] - observed[i].x, dy = shape[i * 2 + 1] - observed[i].y;
+            sum += dx * dx + dy * dy;
+        }
+        return sum / (STEPS - 2);
+    }
+
+    private void addNeuralPaths(PriorityQueue<Match> pool, int[] ids, Point[] observed, float[] shape,
+                                float length, float[] startSq, float[] endSq) {
+        // PrefixBeam can reach a word even when a corner never entered the
+        // key's hard radius. Preserve the geometry of already admitted words.
+        nextWord: for (int idx : ids) {
+            for (Match m : pool) if (m.index == baseIndex && m.idx == idx) continue nextWord;
+            int first = baseIndex.pathKeys[baseIndex.pathOffsets[idx]] & 255;
+            int last = baseIndex.pathKeys[baseIndex.pathOffsets[idx + 1] - 1] & 255;
+            if (startSq[first] > (russianLayout == null ? 2.8f : 5f)) continue;
+            float anchor = ANCHOR_WEIGHT * (startSq[first] + .6f * Math.min(1.6f, endSq[last]));
+            float ideal = baseIndex.pathLen[idx];
+            float ratio = Math.abs(length - ideal) / Math.max(1f, ideal);
+            float straight = straightCost(baseIndex, idx, shape, observed);
+            pool.add(new Match(baseIndex, idx, anchor + straight, anchor, .35f * ratio * ratio,
+                baseIndex.freqBonus[idx], straight));
+        }
+    }
+
+    // Let likely words missed by the geometry/CTC beams compete. They still
+    // must exist in the swipe lexicon, start and end near the trace, and pass
+    // the same full alignment, language and rejection checks as other paths.
+    private void addLanguagePaths(PriorityQueue<Match> pool, int[] ids, TypingModel model,
+                                  Point[] observed, float[] shape, float length, float[] startSq, float[] endSq) {
+        for (int id : ids) {
+            int n = model.length(id);
+            if (n < 2 || model.isBlocked(id)) continue;
+            char a = model.letterAt(id, 0), b = model.letterAt(id, n - 1);
+            if (a >= geom.charToKey.length || b >= geom.charToKey.length) continue;
+            int first = geom.charToKey[a], last = geom.charToKey[b];
+            if (first < 0 || last < 0 || startSq[first] > 4.5f || endSq[last] > 5f) continue;
+            int idx = search.exact(model.text(id), geom.charToKey, baseIndex.words);
+            if (idx < 0) continue;
+            float ideal = baseIndex.pathLen[idx];
+            if (ideal > 2.7f * length + 1 || length > 2.7f * ideal + 1) continue;
+            boolean present = false;
+            for (Match m : pool) {
+                if (m.index == baseIndex && m.idx == idx) { present = true; break; }
+            }
+            if (present) continue;
+            float anchor = ANCHOR_WEIGHT * (startSq[first] + .6f * Math.min(1.6f, endSq[last]));
+            float ratio = Math.abs(length - ideal) / Math.max(1f, ideal);
+            float straight = straightCost(baseIndex, idx, shape, observed);
+            Match m = new Match(baseIndex, idx, anchor + straight, anchor, .35f * ratio * ratio,
+                baseIndex.freqBonus[idx], straight);
+            m.additional = true;
+            pool.add(m);
+        }
+    }
+
+    private void scanIndex(BucketIndex bi, Point[] observed, float tracedLength,
                                   float[] startSq, float[] endSq,
                                   int[] validStarts, int ns, int[] validEnds, int ne,
-                                  PriorityQueue<Match> shortlist, int shortlistSize, float[] shape) {
+                                  PriorityQueue<Match> shortlist, int shortlistSize, float[] shape,
+                                  GestureModel.Evidence evidence) {
         if (bi == null) return;
         int kc = bi.geom.keyCount;
-        int[] bucketHead = bi.bucketHead, nextInBucket = bi.nextInBucket;
+        int[] bucketStart = bi.bucketStart;
         float[] pathLen = bi.pathLen, freqBonus = bi.freqBonus;
         for (int si = 0; si < ns; si++) {
             int sk = validStarts[si];
@@ -631,27 +1064,45 @@ final class SwipeDecoder {
             int rowBase = sk * kc;
             for (int ei = 0; ei < ne; ei++) {
                 int ek = validEnds[ei];
-                int idx = bucketHead[rowBase + ek];
-                if (idx < 0) continue;
-                float anchor = ANCHOR_WEIGHT * (a + endSq[ek]);
-                for (; idx >= 0; idx = nextInBucket[idx]) {
+                int bucket = rowBase + ek;
+                int firstIndex = bucketStart[bucket], endIndex = bucketStart[bucket + 1];
+                if (firstIndex == endIndex) continue;
+                // Only built-ins have a second search path. Keep the wide
+                // start/end window for manually added and imported words.
+                if (bi == baseIndex && search != null && evidence != null && (a > .88f || endSq[ek] > .90f))
+                    continue;
+                float anchor = ANCHOR_WEIGHT * (a + (evidence == null ? 1f : .6f) * endSq[ek]);
+                // Reverse traversal preserves the previous tie order.
+                for (int idx = endIndex - 1; idx >= firstIndex; --idx) {
                     float tlen = pathLen[idx];
                     float ratio = Math.abs(tracedLength - tlen) / Math.max(1.0f, tlen);
-                    if (ratio > .97f) continue;
+                    if (evidence == null) {
+                        if (ratio > .97f) continue;
+                    } else if (tlen > 2.2f * tracedLength + 1 || tracedLength > 2.2f * tlen + 1) continue;
                     float lengthPenalty = .35f * ratio * ratio;
                     float frequency = freqBonus[idx];
                     float baseScore = anchor + lengthPenalty - frequency;
-                    if (shortlist.size() == shortlistSize && baseScore >= shortlist.peek().approximate) continue;
-                    bi.resampleWord(idx, shape);
-                    float straight = 0;
-                    for (int i = 1; i < STEPS - 1; i++) {
-                        float dx = shape[i * 2] - observed[i].x, dy = shape[i * 2 + 1] - observed[i].y;
-                        straight += dx * dx + dy * dy;
+                    if (evidence != null) {
+                        // Each bit is a time step near a key. Advance to the earliest feasible
+                        // visit, discarding out-of-order paths before the expensive resampling.
+                        long remaining = -1L;
+                        float penalty = 0;
+                        for (int i = bi.pathOffsets[idx] + 1; i < bi.pathOffsets[idx + 1] - 1; i++) {
+                            int key = bi.pathKeys[i] & 255;
+                            long options = remaining & evidence.reachable[key];
+                            if (options == 0) { remaining = 0; break; }
+                            remaining = -Long.lowestOneBit(options);
+                            penalty += evidence.keyCost[key];
+                        }
+                        if (remaining == 0) continue;
+                        baseScore = anchor + .23f * lengthPenalty - 5.2f * frequency + .05f * penalty;
                     }
-                    float coarse = baseScore + straight / (STEPS - 2);
+                    if (shortlist.size() == shortlistSize && baseScore >= shortlist.peek().approximate) continue;
+                    float straight = straightCost(bi, idx, shape, observed);
+                    float coarse = baseScore + straight;
                     if (shortlist.size() < shortlistSize || coarse < shortlist.peek().approximate) {
                         if (shortlist.size() == shortlistSize) shortlist.poll();
-                        shortlist.add(new Match(bi, idx, coarse, anchor, lengthPenalty, frequency));
+                        shortlist.add(new Match(bi, idx, coarse, anchor, lengthPenalty, frequency, straight));
                     }
                 }
             }

@@ -16,7 +16,8 @@ final class WordLearning {
     private static final class Pending {
         final WordProfile profile;
         final String word, ending, rejected, typed;
-        final int end, weight;
+        final int end;
+        int weight;
         final long time = SystemClock.uptimeMillis();
 
         Pending(WordProfile profile, String word, String ending, int end, int weight, String rejected, String typed) {
@@ -37,6 +38,14 @@ final class WordLearning {
 
     void selection(int cursor) {
         if (pending != null && pending.end != cursor) clear();
+    }
+
+    // A deliberate tap on the center chip is a pick. It is still provisional
+    // until the user continues in the same editor with the word intact.
+    void pickPrimary(WordProfile profile, String word, int end) {
+        Pending p = pending;
+        if (p != null && p.profile == profile && p.end == end && p.weight == 0 && p.word.equals(word))
+            p.weight = WordProfile.PICKED;
     }
 
     // Only the next successfully entered letter/word confirms a choice. Validate

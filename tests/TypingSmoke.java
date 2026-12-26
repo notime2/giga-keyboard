@@ -309,6 +309,9 @@ public final class TypingSmoke {
         if (args.length >= 3 && Files.isDirectory(Path.of(args[2]))) {
             checkTypingAutocorrect(Path.of(args[2]), Path.of(args[0]));
             WordProfileTest.run();
+            PredictiveInputTest.run(Path.of(args[0]), Path.of(args[2]));
+            GestureModelTest.run(Path.of(args[0]), Path.of(args[2]));
+            PersonalAdaptationTest.run(buildPlane(true), buildPlane(false), Path.of(args[0]), Path.of(args[2]));
             PersonalSwipeTest.run(Path.of(args[0]), Path.of(args[2]));
             PersonalCorrectionTest.run(Path.of(args[0]), Path.of(args[2]));
         }

@@ -11,10 +11,9 @@ import java.util.zip.CRC32;
  * Privacy-preserving adaptive geometry model for glide/swipe typing (pure Java, zero
  * {@code android.*} imports).
  *
- * <p>Learns only from confirmed word-boundary swipe anchors (start and end points of verified
- * swipes, never interior corner-cut points) and stores only a fixed-size ({@link #BINARY_SIZE}-byte)
- * binary blob containing anonymous slot-level rotating bin accumulators plus quantized affine and
- * per-key offsets — never words, characters, trajectories, or wall-clock timestamps.
+ * <p>Retains the original endpoint model as the first {@link #BINARY_SIZE} bytes. Confirmed
+ * Russian paths can also train a small input layer for the gesture encoder. The extension
+ * stores aggregate statistics separately from the original endpoint model.
  *
  * <p>Architecture:
  * <ol>
@@ -295,6 +294,7 @@ public final class AdaptiveSwipeModel {
     private int lruClock;
     private int sessionId = 1;
     private boolean dirty;
+    private final RussianSwipeAdapter adapter = new RussianSwipeAdapter();
 
     public AdaptiveSwipeModel() {
         this(Mode.TWO_LEVEL);
@@ -318,6 +318,7 @@ public final class AdaptiveSwipeModel {
 
     /** Clears all learned contexts and RAM gate rings. */
     public synchronized void reset() {
+        adapter.reset();
         for (int i = 0; i < MAX_CONTEXTS; i++) {
             contexts[i].clear();
             rings[i].reset(0L, 0);
@@ -440,12 +441,28 @@ public final class AdaptiveSwipeModel {
 
     /** Returns {@code true} if personalized swipe rectification is currently active for {@code plane}. */
     public synchronized boolean isActive(TouchPlane plane) {
+        if (confirmedPaths(plane) >= RussianSwipeAdapter.MIN_PATHS) return usesPathCalibration(plane);
         return plane != null && selectActiveContext(plane.geometryKey) != null;
+    }
+
+    synchronized boolean observePath(TouchPlane plane, RussianSwipeAdapter.Sample sample, String picked) {
+        if (mode != Mode.TWO_LEVEL || !adapter.observe(plane, sample, picked)) return false;
+        dirty = true;
+        return true;
+    }
+
+    synchronized int confirmedPaths(TouchPlane plane) {
+        return plane == null ? 0 : adapter.count(plane.geometryKey);
+    }
+
+    synchronized boolean usesPathCalibration(TouchPlane plane) {
+        return plane != null && adapter.active(plane.geometryKey);
     }
 
     /** Returns active grip regime ({@code 0} or {@code 1}), or {@code -1} when using stock geometry. */
     public synchronized int activeRegime(TouchPlane plane) {
         if (plane == null) return -1;
+        if (confirmedPaths(plane) >= RussianSwipeAdapter.MIN_PATHS) return usesPathCalibration(plane) ? 0 : -1;
         ContextState ctx = selectActiveContext(plane.geometryKey);
         return ctx == null ? -1 : ctx.regime;
     }
@@ -465,13 +482,19 @@ public final class AdaptiveSwipeModel {
         public final int sessions;
         public final int regime;
         public final int rmsPercent;
+        final boolean russianPath;
 
         public Summary(int state, int swipes, int sessions, int regime, int rmsPercent) {
+            this(state, swipes, sessions, regime, rmsPercent, false);
+        }
+
+        Summary(int state, int swipes, int sessions, int regime, int rmsPercent, boolean russianPath) {
             this.state = state;
             this.swipes = swipes;
             this.sessions = sessions;
             this.regime = regime;
             this.rmsPercent = rmsPercent;
+            this.russianPath = russianPath;
         }
 
         public boolean hasData() { return state != STATE_EMPTY; }
@@ -480,7 +503,12 @@ public final class AdaptiveSwipeModel {
     /** Returns an anonymous status summary for {@code preferredGeometryKey} (or best stored context). */
     public synchronized Summary summary(long preferredGeometryKey) {
         Summary preferred = preferredGeometryKey != 0L ? summarizeScope(preferredGeometryKey) : Summary.EMPTY;
-        return preferred.hasData() ? preferred : summarizeScope(0L);
+        Summary learned = adapter.summary(preferredGeometryKey);
+        if (learned != null && !(preferred.state == Summary.STATE_ACTIVE
+                && learned.swipes < RussianSwipeAdapter.MIN_PATHS)) return learned;
+        if (preferred.hasData()) return preferred;
+        Summary any = adapter.summary(0);
+        return any != null ? any : summarizeScope(0L);
     }
 
     public synchronized Summary summary() {
@@ -591,6 +619,9 @@ public final class AdaptiveSwipeModel {
                 || !(coordScale > 0.0) || !Double.isFinite(coordScale)) {
             return rawTrace;
         }
+        // Never apply both fields to the same stroke.
+        List<SwipeDecoder.Point> calibrated = adapter.adjust(plane, coordScale, rawTrace);
+        if (calibrated != null) return calibrated;
         ContextState active = selectActiveContext(plane.geometryKey);
         if (active == null) return rawTrace;
 
@@ -689,7 +720,7 @@ public final class AdaptiveSwipeModel {
             double dispY = clamp(yRect - py, -maxDispY, maxDispY);
             out.add(new SwipeDecoder.Point(
                 (float) ((px + dispX) * coordScale),
-                (float) ((py + dispY) * coordScale)
+                (float) ((py + dispY) * coordScale), pt.elapsedMs
             ));
         }
         return out;
@@ -856,6 +887,16 @@ public final class AdaptiveSwipeModel {
     public static AdaptiveSwipeModel decodeOrEmpty(byte[] data) {
         AdaptiveSwipeModel decoded = decode(data);
         return decoded != null ? decoded : new AdaptiveSwipeModel();
+    }
+
+    synchronized byte[] storedBytes() { return adapter.append(encode()); }
+
+    static AdaptiveSwipeModel fromStorage(byte[] data) {
+        if (data.length < BINARY_SIZE) return new AdaptiveSwipeModel();
+        AdaptiveSwipeModel m = decode(Arrays.copyOf(data, BINARY_SIZE));
+        if (m == null) return new AdaptiveSwipeModel();
+        m.adapter.restore(data, BINARY_SIZE);
+        return m;
     }
 
     // ---- Two-level Ridge affine + empirical Bayes promotion & barrier quantization ----
