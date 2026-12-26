@@ -22,6 +22,17 @@ final class PersonalCorrectionTest {
         require(stock.suggestions.equals(engine.suggest("должн", typo, "", true, null, null, false, ru).suggestions),
             "an empty profile is neutral");
 
+        WordProfile pair = new WordProfile();
+        pair.accept("должн", "должны");
+        require("должен".equals(engine.suggest("должн", typo, "", true, null, null, false, pair).primaryReplacement),
+            "one correction must not override a near tie");
+        pair.accept("должн", "должны");
+        require("должны".equals(engine.suggest("должн", typo, "", true, null, null, false, pair).primaryReplacement),
+            "repeated explicit correction applies to that same typo");
+        pair.reject("должн", "должны");
+        require("должен".equals(engine.suggest("должн", typo, "", true, null, null, false, pair).primaryReplacement),
+            "undo withdraws the correction preference");
+
         for (int i = 0; i < 10; i++) {
             ru.learn("должны", null, null, 2);
             ru.learn("вернись", null, null, 2);

@@ -15,7 +15,7 @@ import java.util.function.IntSupplier;
 /**
  * Atomic, race-free Android persistence wrapper for {@link AdaptiveSwipeModel}.
  *
- * <p>Persists the fixed-size binary blob to {@code filesDir/adaptive-swipe.bin} on a single
+ * <p>Persists the bounded binary profile to {@code filesDir/adaptive-swipe.bin} on a single
  * background daemon executor via temp-file + {@code fsync} + atomic rename. Shares the caller's
  * {@code resetGeneration} (e.g., from {@code SwipePrefs}) so a reset triggered from
  * {@code SetupActivity} can never be undone by an in-flight background save.
@@ -69,10 +69,12 @@ public final class AdaptiveSwipeStore {
         Context app = context.getApplicationContext();
         synchronized (IO_LOCK) {
             File bin = file(app);
-            if (!bin.isFile() || bin.length() != AdaptiveSwipeModel.BINARY_SIZE) {
+            long bytes = bin.length();
+            if (!bin.isFile() || bytes < AdaptiveSwipeModel.BINARY_SIZE
+                    || bytes > AdaptiveSwipeModel.BINARY_SIZE + RussianSwipeAdapter.MAX_BYTES) {
                 return new AdaptiveSwipeModel();
             }
-            byte[] data = new byte[AdaptiveSwipeModel.BINARY_SIZE];
+            byte[] data = new byte[(int) bytes];
             try (FileInputStream in = new FileInputStream(bin)) {
                 int offset = 0;
                 while (offset < data.length) {
@@ -84,7 +86,7 @@ public final class AdaptiveSwipeStore {
             } catch (IOException ignored) {
                 return new AdaptiveSwipeModel();
             }
-            AdaptiveSwipeModel loaded = AdaptiveSwipeModel.decodeOrEmpty(data);
+            AdaptiveSwipeModel loaded = AdaptiveSwipeModel.fromStorage(data);
             if (latestSummary == null) latestSummary = loaded.summary();
             return loaded;
         }
@@ -113,7 +115,7 @@ public final class AdaptiveSwipeStore {
             expectedClearEpoch = clearEpoch;
             mySeq = ++writeSeq;
         }
-        final byte[] blob = model.encode();
+        final byte[] blob = model.storedBytes();
         model.clearDirty();
         IO.execute(() -> writeIfCurrent(app, blob, resetGeneration, expectedClearEpoch, mySeq, currentResetGeneration));
     }

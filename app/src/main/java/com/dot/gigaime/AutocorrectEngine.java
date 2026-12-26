@@ -363,11 +363,11 @@ public final class AutocorrectEngine {
         // 11. An alternative needs independent approval from the original taps as well.
         if (profile != null && baselineConfirmed && !literalKnown && !usedUnambiguousYo
                 && sd != null && chosenLower != null && chosenLower.equals(sd.replacement)) {
-            String preferred = preferredAlternative(sd, profile);
+            String preferred = preferredAlternative(sd, profile, lower);
             if (preferred != null && baselineTapsForAdaptiveTouch != null && !baselineTapsForAdaptiveTouch.isEmpty()) {
                 SpatialDecoder.Decision baseline = decoder.decide(lower, baselineTapsForAdaptiveTouch,
                     prev2, prev1, trigrams, personalBase, personalAdded, autoYo);
-                if (!preferred.equals(preferredAlternative(baseline, profile))) preferred = null;
+                if (!preferred.equals(preferredAlternative(baseline, profile, lower))) preferred = null;
             }
             if (preferred != null && (!russian || (preferred.equals(sanitizeYoReplacement(preferred, lower, taps, model, autoYo))
                     && (!autoYo || applyUnambiguousYo(preferred, model) == null)))) {
@@ -388,20 +388,22 @@ public final class AutocorrectEngine {
         return new BoundaryDecision(null, strip, Collections.emptyList(), false, false);
     }
 
-    private static String preferredAlternative(SpatialDecoder.Decision decision, WordProfile profile) {
+    private static String preferredAlternative(SpatialDecoder.Decision decision, WordProfile profile, String typed) {
         if (decision.literalKnown || decision.replacement == null || decision.margin < SpatialDecoder.UNKNOWN_MARGIN
                 || decision.candidates.size() < 2) return null;
         SpatialDecoder.ScoredCandidate first = decision.candidates.get(0);
         if (first.isSplit || !first.word.equals(decision.replacement)) return null;
         String preferred = null;
-        double best = first.totalCost - REPLACEMENT_BONUS * profile.affinity(first.word);
+        double best = first.totalCost - REPLACEMENT_BONUS * Math.max(profile.affinity(first.word),
+            profile.correctionStrength(typed, first.word));
         for (int i = 1; i < decision.candidates.size(); i++) {
             SpatialDecoder.ScoredCandidate other = decision.candidates.get(i);
             if (other.totalCost - first.totalCost >= REPLACEMENT_BONUS) break;
             if (other.isSplit || other.edits != first.edits || other.word.length() != first.word.length()
                     || other.spatialCost > first.spatialCost + REPLACEMENT_BONUS
                     || decision.literalTotal - other.totalCost < SpatialDecoder.UNKNOWN_MARGIN) continue;
-            double cost = other.totalCost - REPLACEMENT_BONUS * profile.affinity(other.word);
+            double cost = other.totalCost - REPLACEMENT_BONUS * Math.max(profile.affinity(other.word),
+                profile.correctionStrength(typed, other.word));
             if (cost < best) {
                 best = cost;
                 preferred = other.word;

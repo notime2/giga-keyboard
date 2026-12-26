@@ -1984,8 +1984,12 @@ def main() -> None:
 
     # Step 6: SHA256SUMS for app/src/main/assets/typing/
     sha_lines = []
-    for fname in sorted(typing_outputs):
-        digest = hashlib.sha256(typing_outputs[fname]).hexdigest()
+    # The neural models are trained separately. Retain them in the manifest
+    # without overwriting their weights when refreshing the dictionaries.
+    trained = ("en.context", "gesture.bin", "ru.context", "ru.next", "ru.pieces", "ru.style", "ru.swipe")
+    for fname in sorted((*typing_outputs, *trained)):
+        data = (OUT_DIR / fname).read_bytes() if fname in trained else typing_outputs[fname]
+        digest = hashlib.sha256(data).hexdigest()
         sha_lines.append(f"{digest}  {fname}\n")
     typing_outputs["SHA256SUMS"] = "".join(sha_lines).encode("ascii")
 

@@ -26,6 +26,8 @@ import java.util.Map;
 /** Handles swipe typing and press-and-slide choices while leaving ordinary taps to the keys. */
 final class SwipeBoard extends LinearLayout {
     interface Listener {
+        void onLetterDown(char key);
+        void onSwipeStart();
         void onSwipe(List<SwipeDecoder.Point> trace, Map<Character, SwipeDecoder.Point> keyCenters);
         void onKeyboardLayout(Map<Character, SwipeDecoder.Point> keyCenters);
         void onHoldChoice(String text);
@@ -421,7 +423,9 @@ final class SwipeBoard extends LinearLayout {
         cancelTrace(); captured = false;
         pointer = e.getPointerId(0);
         lastX=e.getX()+rawOffsetX(e); lastY=e.getY()+rawOffsetY(e);
-        motion.down(lastX,lastY,keyAt(lastX,lastY),enabled && getWidth()>0);
+        char key = keyAt(lastX, lastY);
+        motion.down(lastX,lastY,key,enabled && getWidth()>0);
+        if (key != 0) listener.onLetterDown(key);
         SwipeStatus.trace("down: board enabled="+enabled+" armed="+motion.armed()+" letters="+letters.size()+" width="+getWidth());
         if(SwipeStatus.debug) {
             View sample=letters.get('д');
@@ -429,13 +433,14 @@ final class SwipeBoard extends LinearLayout {
                 " reference bounds "+(sample==null ? "-" : bounds(sample)));
         }
         if (motion.armed()) {
-            points.add(new SwipeDecoder.Point(lastX,lastY)); path.moveTo(lastX,lastY);
+            points.add(new SwipeDecoder.Point(lastX,lastY,0)); path.moveTo(lastX,lastY);
         }
     }
-    private boolean add(float x, float y) {
+    private boolean add(float x, float y, long elapsedMs) {
         float dx=x-lastX, dy=y-lastY;
         if (points.size()<400 && dx*dx+dy*dy >= 2*density * 2*density) {
-            points.add(new SwipeDecoder.Point(x,y)); path.lineTo(x,y); lastX=x; lastY=y;
+            int time = elapsedMs >= 0 && elapsedMs <= 8000 ? (int) elapsedMs : -1;
+            points.add(new SwipeDecoder.Point(x,y,time)); path.lineTo(x,y); lastX=x; lastY=y;
         }
         return motion.update(x,y,keyAt(x,y));
     }
@@ -443,8 +448,9 @@ final class SwipeBoard extends LinearLayout {
         boolean crossed=false;
         float dx=rawOffsetX(e),dy=rawOffsetY(e);
         for(int h=0;h<e.getHistorySize();h++)
-            crossed |= add(e.getHistoricalX(index,h)+dx,e.getHistoricalY(index,h)+dy);
-        return add(e.getX(index)+dx,e.getY(index)+dy) || crossed;
+            crossed |= add(e.getHistoricalX(index,h)+dx,e.getHistoricalY(index,h)+dy,
+                e.getHistoricalEventTime(h) - e.getDownTime());
+        return add(e.getX(index)+dx,e.getY(index)+dy,e.getEventTime() - e.getDownTime()) || crossed;
     }
     private void cancelChild(MotionEvent e) {
         MotionEvent cancel = MotionEvent.obtain(e);
@@ -711,6 +717,7 @@ final class SwipeBoard extends LinearLayout {
                 cancelHoldTimer();
                 SwipeStatus.set(getContext(), R.string.settings_swipe_captured);
                 cancelChild(e);
+                if (action == MotionEvent.ACTION_MOVE) listener.onSwipeStart();
                 if(getParent()!=null) getParent().requestDisallowInterceptTouchEvent(true);
             }
             if (captured) {
@@ -719,7 +726,8 @@ final class SwipeBoard extends LinearLayout {
                     float scale=10f/getWidth();
                     Map<Character,SwipeDecoder.Point> keys=centers();
                     ArrayList<SwipeDecoder.Point> trace=new ArrayList<>(points.size());
-                    for (SwipeDecoder.Point p:points) trace.add(new SwipeDecoder.Point(p.x*scale,p.y*scale));
+                    for (SwipeDecoder.Point p:points)
+                        trace.add(new SwipeDecoder.Point(p.x*scale,p.y*scale,p.elapsedMs));
                     captured=false; cancelTrace();
                     listener.onSwipe(trace,keys);
                 }

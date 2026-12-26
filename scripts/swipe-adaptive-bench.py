@@ -14,6 +14,14 @@ SOURCES = [
     JAVA_DIR / f"{name}.java"
     for name in (
         "WordProfile",
+        "RussianStyleModel",
+        "RussianSwipeAdapter",
+        "GestureModel",
+        "RussianSwipeModel",
+        "PrefixBeam",
+        "ContextModel",
+        "RussianContinuationModel",
+        "NextWordLexicon",
         "SwipeDecoder",
         "WordLexicon",
         "WordTable",
@@ -40,15 +48,17 @@ def main() -> int:
             *[str(p) for p in SOURCES],
         ]
         subprocess.run(cmd_compile, check=True, env=env)
+        subprocess.run([str(ROOT / "scripts/build-next.sh"), "host", work], check=True, env=env)
         cmd_run = [
-            "java", "-cp", work, "com.dot.gigaime.SwipeAdaptiveBench",
+            "java", "--enable-native-access=ALL-UNNAMED", "-Djava.library.path=" + work,
+            "-cp", work, "com.dot.gigaime.SwipeAdaptiveBench",
             str(MAIN / "assets" / "typing"),
             str(MAIN / "assets" / "dictionaries"),
             str(ROOT / "tests" / "typing-gate"),
         ]
         if json_out:
             cmd_run.append(json_out)
-        res = subprocess.run(cmd_run, env=env)
+        res = subprocess.run(cmd_run, env=env, check=False)
         return res.returncode
 
 

@@ -57,13 +57,13 @@ public final class SetupActivity extends Activity {
     private HeightSeekBar heightSlider;
     private TextView modelPill, modelSub, micPill, micSub, imePill, imeSub;
     private TextView swipeStatus, symbolHoldHint, dictBadge, dictCounts, dictionaryStatus;
-    private Switch autoYoSwitch, retroSwitch, adaptiveSwitch;
+    private Switch autoYoSwitch, retroSwitch, adaptiveSwitch, adaptiveSwipeSwitch;
     private ClipboardStore clipboardStore;
     private final Runnable clipboardListener = this::updateClipboardViews;
     private Button retentionButton, clearRecent, clearPinned;
     private TextView autoYoSub, retroSub, adaptiveSub, adaptiveResetStatus;
     private LinearLayout adaptiveStatusBox;
-    private TextView adaptiveTapsPill, adaptiveTapsDetail, adaptiveSwipePill, adaptiveSwipeDetail;
+    private TextView adaptiveTapsPill, adaptiveTapsDetail, adaptiveSwipePill, adaptiveSwipeDetail, wordProgress;
     private Button modelButton, microphoneButton, imeSettingsButton, imePickButton;
     private Button importButton, exportButton, clearButton, resetAdaptiveButton;
     private Button[] themeButtons;
@@ -440,6 +440,7 @@ public final class SetupActivity extends Activity {
     }
 
     private void warmAdaptiveSummaries() {
+        if (SwipePrefs.wordPersonalization(this)) WordProfileStore.get(this).warm();
         if (AdaptiveTouchStore.cachedSummary() == null) {
             AdaptiveTouchStore.loadAsync(this, loaded -> ui.post(this::updateAdaptiveStatusViews));
         }
@@ -450,9 +451,19 @@ public final class SetupActivity extends Activity {
 
     private void updateAdaptiveStatusViews() {
         if (adaptiveTapsPill == null || adaptiveSwipePill == null) return;
+        boolean wordsOn = SwipePrefs.wordPersonalization(this);
+        WordProfile ru = wordsOn ? WordProfileStore.get(this).profile(true) : null;
+        if (ru != null) {
+            int n = ru.styleCount();
+            set(wordProgress, n < RussianStyleModel.MIN_WORDS
+                ? getString(R.string.settings_word_learning, n, RussianStyleModel.MIN_WORDS)
+                : getResources().getQuantityString(R.plurals.settings_word_progress, n, n));
+        }
+        wordProgress.setVisibility(ru == null ? View.GONE : View.VISIBLE);
         boolean ac = SwipePrefs.autocorrect(this);
         boolean on = ac && SwipePrefs.adaptiveTouch(this);
-        if (adaptiveStatusBox != null) adaptiveStatusBox.setAlpha(ac ? 1f : 0.62f);
+        boolean swipeOn = SwipePrefs.adaptiveSwipe(this);
+        if (adaptiveStatusBox != null) adaptiveStatusBox.setAlpha(ac || swipeOn ? 1f : 0.62f);
 
         AdaptiveTouchModel.Summary tap = AdaptiveTouchStore.cachedSummary();
         if (tap == null) tap = AdaptiveTouchModel.Summary.EMPTY;
@@ -464,11 +475,6 @@ public final class SetupActivity extends Activity {
             set(adaptiveTapsDetail, tap.hasData()
                 ? getString(R.string.settings_adaptive_taps_off_saved, tap.taps)
                 : getString(R.string.settings_adaptive_taps_off_empty));
-
-            stylePill(adaptiveSwipePill, getString(R.string.settings_adaptive_state_off), theme.grayBg, theme.grayFg);
-            set(adaptiveSwipeDetail, swipe.hasData()
-                ? getString(R.string.settings_adaptive_swipe_off_saved, swipe.swipes)
-                : getString(R.string.settings_adaptive_swipe_off_empty));
         } else {
             switch (tap.state) {
                 case AdaptiveTouchModel.Summary.STATE_ACTIVE:
@@ -480,7 +486,8 @@ public final class SetupActivity extends Activity {
                 case AdaptiveTouchModel.Summary.STATE_COLLECTING:
                     stylePill(adaptiveTapsPill, getString(R.string.settings_adaptive_state_learning), theme.amberBg, theme.amberFg);
                     set(adaptiveTapsDetail, getString(R.string.settings_adaptive_taps_learning,
-                        tap.taps, AdaptiveTouchModel.MIN_ACTIVE_TAPS, tap.sessions, AdaptiveTouchModel.MIN_ACTIVE_SESSIONS));
+                        Math.min(tap.taps, AdaptiveTouchModel.MIN_ACTIVE_TAPS), AdaptiveTouchModel.MIN_ACTIVE_TAPS,
+                        Math.min(tap.sessions, AdaptiveTouchModel.MIN_ACTIVE_SESSIONS), AdaptiveTouchModel.MIN_ACTIVE_SESSIONS));
                     break;
                 case AdaptiveTouchModel.Summary.STATE_STOCK_CLEAN:
                     stylePill(adaptiveTapsPill, getString(R.string.settings_adaptive_state_stock), theme.grayBg, theme.grayFg);
@@ -496,7 +503,24 @@ public final class SetupActivity extends Activity {
                         AdaptiveTouchModel.MIN_ACTIVE_TAPS, AdaptiveTouchModel.MIN_ACTIVE_SESSIONS));
                     break;
             }
-
+        }
+        if (!swipeOn) {
+            stylePill(adaptiveSwipePill, getString(R.string.settings_adaptive_state_off), theme.grayBg, theme.grayFg);
+            set(adaptiveSwipeDetail, swipe.hasData()
+                ? getString(R.string.settings_adaptive_swipe_off_saved, swipe.swipes)
+                : getString(R.string.settings_adaptive_swipe_off_empty));
+        } else if (swipe.russianPath) {
+            if (swipe.state == AdaptiveSwipeModel.Summary.STATE_ACTIVE) {
+                stylePill(adaptiveSwipePill, getString(R.string.settings_adaptive_state_active), theme.greenBg, theme.greenFg);
+                set(adaptiveSwipeDetail, getResources().getQuantityString(R.plurals.settings_path_count, swipe.swipes, swipe.swipes));
+            } else if (swipe.state == AdaptiveSwipeModel.Summary.STATE_COLLECTING) {
+                stylePill(adaptiveSwipePill, getString(R.string.settings_adaptive_state_learning), theme.amberBg, theme.amberFg);
+                set(adaptiveSwipeDetail, getString(R.string.settings_path_learning, swipe.swipes, RussianSwipeAdapter.MIN_PATHS));
+            } else {
+                stylePill(adaptiveSwipePill, getString(R.string.settings_path_standard), theme.grayBg, theme.grayFg);
+                set(adaptiveSwipeDetail, getResources().getQuantityString(R.plurals.settings_path_count, swipe.swipes, swipe.swipes));
+            }
+        } else {
             int minSwipes = AdaptiveSwipeModel.MIN_ACTIVE_ANCHORS / 2;
             int minSingleSwipes = AdaptiveSwipeModel.MIN_SINGLE_SESSION_ANCHORS / 2;
             switch (swipe.state) {
@@ -510,10 +534,11 @@ public final class SetupActivity extends Activity {
                     stylePill(adaptiveSwipePill, getString(R.string.settings_adaptive_state_learning), theme.amberBg, theme.amberFg);
                     if (swipe.swipes >= minSwipes && swipe.sessions < AdaptiveSwipeModel.MIN_ACTIVE_SESSIONS) {
                         set(adaptiveSwipeDetail, getString(R.string.settings_adaptive_swipe_learning_session,
-                            swipe.swipes, minSingleSwipes));
+                            Math.min(swipe.swipes, minSingleSwipes), minSingleSwipes));
                     } else {
                         set(adaptiveSwipeDetail, getString(R.string.settings_adaptive_swipe_learning,
-                            swipe.swipes, minSwipes, swipe.sessions, AdaptiveSwipeModel.MIN_ACTIVE_SESSIONS));
+                            Math.min(swipe.swipes, minSwipes), minSwipes,
+                            Math.min(swipe.sessions, AdaptiveSwipeModel.MIN_ACTIVE_SESSIONS), AdaptiveSwipeModel.MIN_ACTIVE_SESSIONS));
                     }
                     break;
                 case AdaptiveSwipeModel.Summary.STATE_STOCK_CLEAN:
@@ -526,12 +551,11 @@ public final class SetupActivity extends Activity {
                     break;
                 default:
                     stylePill(adaptiveSwipePill, getString(R.string.settings_adaptive_state_empty), theme.grayBg, theme.grayFg);
-                    set(adaptiveSwipeDetail, getString(R.string.settings_adaptive_swipe_empty,
-                        minSwipes, AdaptiveSwipeModel.MIN_ACTIVE_SESSIONS, minSingleSwipes));
+                    set(adaptiveSwipeDetail, getString(R.string.settings_path_learning, 0, RussianSwipeAdapter.MIN_PATHS));
                     break;
             }
         }
-        enabledLook(resetAdaptiveButton, on || tap.hasData() || swipe.hasData());
+        enabledLook(resetAdaptiveButton, on || swipeOn || tap.hasData() || swipe.hasData());
     }
 
     private void updateAutocorrectViews() {
@@ -543,6 +567,7 @@ public final class SetupActivity extends Activity {
         retroSub.setAlpha(ac ? 1f : 0.48f);
         enabledLook(adaptiveSwitch, ac);
         adaptiveSub.setAlpha(ac ? 1f : 0.48f);
+        adaptiveSwipeSwitch.setChecked(SwipePrefs.adaptiveSwipe(this));
         updateAdaptiveStatusViews();
     }
 
@@ -556,9 +581,16 @@ public final class SetupActivity extends Activity {
         text(card, getString(R.string.settings_space_swipe_language_hint), 14, false, theme.muted, 4);
         toggle(card, getString(R.string.settings_next_word), SwipePrefs.nextWordSuggestions(this),
             (v, checked) -> SwipePrefs.nextWordSuggestions(this, checked));
+        text(card, getString(R.string.settings_next_word_hint), 14, false, theme.muted, 4);
         toggle(card, getString(R.string.settings_word_personalization), SwipePrefs.wordPersonalization(this),
-            (v, checked) -> SwipePrefs.wordPersonalization(this, checked));
+            (v, checked) -> {
+                SwipePrefs.wordPersonalization(this, checked);
+                if (checked) WordProfileStore.get(this).warm();
+                updateAdaptiveStatusViews();
+            });
         text(card, getString(R.string.settings_word_personalization_hint), 14, false, theme.muted, 4);
+        wordProgress = text(card, "", 13, true, theme.tonalFg, 8);
+        wordProgress.setVisibility(View.GONE);
         tonal(card, getString(R.string.settings_word_reset), v -> new AlertDialog.Builder(this)
             .setTitle(R.string.settings_word_reset_title)
             .setMessage(R.string.settings_word_reset_body)
@@ -589,7 +621,15 @@ public final class SetupActivity extends Activity {
                 updateAutocorrectViews();
             });
         adaptiveSub = text(autocorrectSub, getString(R.string.settings_adaptive_touch_hint), 14, false, theme.muted, 4);
-        adaptiveStatusBox = inset(autocorrectSub, 8);
+        adaptiveSwipeSwitch = toggle(card, getString(R.string.settings_adaptive_swipe),
+            SwipePrefs.adaptiveSwipe(this), (v, checked) -> {
+                // A refresh of an inherited value is not a new opt-in.
+                if (checked == SwipePrefs.adaptiveSwipe(this)) return;
+                SwipePrefs.adaptiveSwipe(this, checked);
+                updateAdaptiveStatusViews();
+            });
+        text(card, getString(R.string.settings_adaptive_swipe_hint), 14, false, theme.muted, 4);
+        adaptiveStatusBox = inset(card, 8);
         TextView[] tapRow = compactStatusRow(adaptiveStatusBox, getString(R.string.settings_adaptive_taps_label), 0);
         adaptiveTapsPill = tapRow[0];
         adaptiveTapsDetail = tapRow[1];
@@ -597,7 +637,7 @@ public final class SetupActivity extends Activity {
         TextView[] swipeRow = compactStatusRow(adaptiveStatusBox, getString(R.string.settings_adaptive_swipe_label), 10);
         adaptiveSwipePill = swipeRow[0];
         adaptiveSwipeDetail = swipeRow[1];
-        resetAdaptiveButton = tonal(autocorrectSub, getString(R.string.settings_adaptive_touch_reset), v -> {
+        resetAdaptiveButton = tonal(card, getString(R.string.settings_adaptive_touch_reset), v -> {
             SwipePrefs.bumpAdaptiveTouchReset(this);
             int gen = SwipePrefs.adaptiveTouchResetGen(this);
             AdaptiveTouchStore.clear(this, gen);
@@ -606,9 +646,8 @@ public final class SetupActivity extends Activity {
             adaptiveResetStatus.setVisibility(View.VISIBLE);
             Toast.makeText(this, R.string.settings_adaptive_touch_reset_done, Toast.LENGTH_SHORT).show();
             updateAutocorrectViews();
-            enabledLook(resetAdaptiveButton, SwipePrefs.autocorrect(this) && SwipePrefs.adaptiveTouch(this));
         });
-        adaptiveResetStatus = text(autocorrectSub, "", 14, false, theme.ink, 8);
+        adaptiveResetStatus = text(card, "", 14, false, theme.ink, 8);
         adaptiveResetStatus.setBackground(rounded(theme.tonalBg, theme.tonalBg, 0, 12));
         adaptiveResetStatus.setPadding(dp(14), dp(10), dp(14), dp(10));
         adaptiveResetStatus.setVisibility(View.GONE);

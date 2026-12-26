@@ -17,6 +17,17 @@ SOURCES = [
     JAVA_DIR / f"{name}.java"
     for name in (
         "WordProfile",
+        "RussianStyleModel",
+        "RussianSwipeAdapter",
+        "GestureModel",
+        "RussianSwipeModel",
+        "PrefixBeam",
+        "ContextModel",
+        "NextWordLexicon",
+        "RussianContinuationModel",
+        "TouchPlane",
+        "AdaptiveSwipeModel",
+        "AdaptiveSwipeLabels",
         "SwipeDecoder",
         "WordLexicon",
         "WordTable",
@@ -28,10 +39,10 @@ SOURCES = [
         "RetroactiveRepair",
         "AutocorrectEngine",
     )
-] + [ROOT / "tests" / "TypingGate.java"]
+] + [ROOT / "tests" / "TypingGate.java", ROOT / "tests" / "HumanSwipeBench.java"]
 
 
-def prepare_neuroswipe(directory: Path, output: Path) -> None:
+def prepare_neuroswipe(directory: Path, output: Path, timed: bool = False) -> None:
     """Convert the original public validation strokes using each recorded keyboard's geometry."""
     layouts = {}
     with (directory / "valid.jsonl").open(encoding="utf-8") as traces, \
@@ -55,15 +66,27 @@ def prepare_neuroswipe(directory: Path, output: Path) -> None:
                 print("G", layouts[layout], *(v for key in layout for v in key), sep="\t", file=out)
             if len(curve["x"]) != len(curve["y"]):
                 raise ValueError("Stroke has different numbers of x and y coordinates")
-            points = (v * scale for pair in zip(curve["x"], curve["y"]) for v in pair)
-            print("W", layouts[layout], target.strip(), *points, sep="\t", file=out)
+            if timed:
+                if len(curve["x"]) != len(curve["t"]):
+                    raise ValueError("Stroke has a different number of timestamps")
+                points = (v for x, y, t in zip(curve["x"], curve["y"], curve["t"])
+                          for v in (x * scale, y * scale, t - curve["t"][0]))
+            else:
+                points = (v * scale for pair in zip(curve["x"], curve["y"]) for v in pair)
+            print("T" if timed else "W", layouts[layout], target.strip(), *points, sep="\t", file=out)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--neuroswipe", type=Path, metavar="DIR",
+    replay_input = parser.add_mutually_exclusive_group()
+    replay_input.add_argument("--futo", type=Path, metavar="TSV",
+                              help="Measure the English decoder using tests/prepare-futo-bench.py output")
+    replay_input.add_argument("--neuroswipe", type=Path, metavar="DIR",
                         help="Measure the Russian decoder on NeuroSwipe valid.jsonl and valid.ref")
+    parser.add_argument("--timed", action="store_true", help="Include the original NeuroSwipe event times")
     args = parser.parse_args()
+    if args.timed and args.neuroswipe is None:
+        parser.error("--timed requires --neuroswipe")
     env = os.environ.copy()
     if Path("/opt/homebrew/opt/openjdk/bin/javac").exists():
         env["PATH"] = "/opt/homebrew/opt/openjdk/bin:" + env.get("PATH", "")
@@ -74,17 +97,23 @@ def main() -> int:
             *[str(p) for p in SOURCES],
         ]
         subprocess.run(cmd_compile, check=True, env=env)
+        if args.futo is None:
+            subprocess.run([str(ROOT / "scripts/build-next.sh"), "host", work], check=True, env=env)
         cmd_run = [
-            "java", "-cp", work, "com.dot.gigaime.TypingGate",
+            "java", "--enable-native-access=ALL-UNNAMED", "-Djava.library.path=" + work,
+            "-cp", work, "com.dot.gigaime.TypingGate",
             str(MAIN / "assets" / "typing"),
             str(MAIN / "assets" / "dictionaries"),
             str(ROOT / "tests" / "typing-gate"),
         ]
+        if args.futo is not None:
+            cmd_run = ["java", "-cp", work, "com.dot.gigaime.HumanSwipeBench",
+                       str(MAIN / "assets" / "dictionaries"), str(args.futo)]
         if args.neuroswipe is not None:
             replay = Path(work) / "recorded-swipes.tsv"
-            prepare_neuroswipe(args.neuroswipe, replay)
+            prepare_neuroswipe(args.neuroswipe, replay, args.timed)
             cmd_run.append(str(replay))
-        res = subprocess.run(cmd_run, env=env)
+        res = subprocess.run(cmd_run, env=env, check=False)
         return res.returncode
 
 

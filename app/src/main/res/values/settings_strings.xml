@@ -16,8 +16,16 @@
     <string name="settings_space_swipe_language_hint">Быстрый свайп влево или вправо меняет язык. Чтобы двигать курсор, удержите пробел до появления стрелок. Если жест выключен, курсор двигается сразу.</string>
     <string name="cursor_control">Курсор</string>
     <string name="settings_next_word">Подсказки следующего слова</string>
+    <string name="settings_next_word_hint">После двух букв можно выбрать целое слово, а после пробела - продолжение фразы. При свайпе клавиатура тоже учитывает начало фразы. Работает и без автокоррекции.</string>
     <string name="settings_word_personalization">Персонализация слов</string>
-    <string name="settings_word_personalization_hint">Для свайпа и подсказок клавиатура учитывает, какие слова из словарей и их сочетания вы часто набираете, какие подсказки выбираете и какие исправления отменяете. Данные остаются на телефоне. В приватных полях персонализация отключена.</string>
+    <string name="settings_word_personalization_hint">Клавиатура учится на привычных словах, фразах, выбранных подсказках и отменах. Профиль хранится на телефоне. В приватных полях он отключён.</string>
+    <string name="settings_word_learning">Русский · %1$d из %2$d слов до первой подстройки</string>
+    <plurals name="settings_word_progress">
+        <item quantity="one">Русский · %1$,d подтверждённое слово</item>
+        <item quantity="few">Русский · %1$,d подтверждённых слова</item>
+        <item quantity="many">Русский · %1$,d подтверждённых слов</item>
+        <item quantity="other">Русский · %1$,d подтверждённых слов</item>
+    </plurals>
     <string name="settings_word_reset">Сбросить персонализацию слов</string>
     <string name="settings_word_reset_title">Сбросить персонализацию слов?</string>
     <string name="settings_word_reset_body">Клавиатура забудет ваши предпочтения и отмены автокоррекции для обоих языков. Личный словарь и адаптация касаний сохранятся.</string>
@@ -31,7 +39,9 @@
     <string name="settings_retroactive_repair">Уточнять предыдущее слово</string>
     <string name="settings_retroactive_repair_hint">Поправляет предыдущее слово по контексту следующего.</string>
     <string name="settings_adaptive_touch">Адаптивное касание</string>
-    <string name="settings_adaptive_touch_hint">Подстраивает центры клавиш при наборе и свайпе под ваш хват локально, без сохранения текста.</string>
+    <string name="settings_adaptive_touch_hint">Подстраивает касания клавиш под ваш хват. Настройка действует и для свайпа, пока вы не настроите его отдельно.</string>
+    <string name="settings_adaptive_swipe">Адаптация свайпа</string>
+    <string name="settings_adaptive_swipe_hint">Учитывает начало и конец движения, а на русском ещё и повороты между буквами. Работает на телефоне даже без автокоррекции.</string>
     <string name="settings_adaptive_taps_label">Набор тапами</string>
     <string name="settings_adaptive_swipe_label">Свайп</string>
     <string name="settings_adaptive_state_off">Выкл</string>
@@ -41,10 +51,17 @@
     <string name="settings_adaptive_state_stock">Сток</string>
     <string name="settings_adaptive_taps_off_empty">Включите «Адаптивное касание» выше.</string>
     <string name="settings_adaptive_taps_off_saved">Сохранено нажатий: %1$,d (не применяется)</string>
-    <string name="settings_adaptive_swipe_off_empty">Включите «Адаптивное касание» выше.</string>
+    <string name="settings_adaptive_swipe_off_empty">Включите адаптацию свайпа выше.</string>
     <string name="settings_adaptive_swipe_off_saved">Сохранено свайпов: %1$,d (не применяется)</string>
     <string name="settings_adaptive_taps_empty">Нужно %1$,d нажатий за %2$d сессии</string>
-    <string name="settings_adaptive_swipe_empty">Нужно %1$,d свайпов за %2$d сессии (или %3$,d за одну)</string>
+    <string name="settings_path_learning">Русский · %1$d из %2$d свайпов до первой оценки</string>
+    <plurals name="settings_path_count">
+        <item quantity="one">Русский · %1$,d подтверждённый свайп</item>
+        <item quantity="few">Русский · %1$,d подтверждённых свайпа</item>
+        <item quantity="many">Русский · %1$,d подтверждённых свайпов</item>
+        <item quantity="other">Русский · %1$,d подтверждённых свайпов</item>
+    </plurals>
+    <string name="settings_path_standard">Без поправки</string>
     <string name="settings_adaptive_taps_learning">%1$,d из %2$,d нажатий · сессий: %3$d из %4$d</string>
     <string name="settings_adaptive_swipe_learning">%1$,d из %2$,d свайпов · сессий: %3$d из %4$d</string>
     <string name="settings_adaptive_swipe_learning_session">%1$,d из %2$,d свайпов в 1-й сессии (или откройте клавиатуру снова)</string>

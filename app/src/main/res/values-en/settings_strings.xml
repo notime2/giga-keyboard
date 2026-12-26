@@ -16,8 +16,14 @@
     <string name="settings_space_swipe_language_hint">Swipe left or right to switch languages. To move the cursor, hold the space bar until the arrows appear. When this setting is off, sliding moves the cursor immediately.</string>
     <string name="cursor_control">Cursor</string>
     <string name="settings_next_word">Next-word suggestions</string>
+    <string name="settings_next_word_hint">Tap a suggestion after two letters to finish a word or after a space to continue a phrase. Swipe typing also uses the preceding words. Works with autocorrect off.</string>
     <string name="settings_word_personalization">Word personalization</string>
-    <string name="settings_word_personalization_hint">Swipe typing and suggestions adapt to the dictionary words and phrases you often type, the suggestions you pick and the corrections you undo. Data stays on your phone. Personalization is off in private fields.</string>
+    <string name="settings_word_personalization_hint">Learns from familiar words and phrases, suggestions you pick and corrections you undo. Your profile stays on your phone and is off in private fields.</string>
+    <string name="settings_word_learning">Russian · %1$d of %2$d confirmations before the first adjustment</string>
+    <plurals name="settings_word_progress">
+        <item quantity="one">Russian · %1$,d word confirmed</item>
+        <item quantity="other">Russian · %1$,d words confirmed</item>
+    </plurals>
     <string name="settings_word_reset">Reset word personalization</string>
     <string name="settings_word_reset_title">Reset word personalization?</string>
     <string name="settings_word_reset_body">The keyboard will forget your word preferences and undone corrections for both languages. Your personal dictionary and touch adaptation will stay intact.</string>
@@ -31,7 +37,9 @@
     <string name="settings_retroactive_repair">Refine previous word</string>
     <string name="settings_retroactive_repair_hint">Refines the previous word using the context of the next word.</string>
     <string name="settings_adaptive_touch">Adaptive touch</string>
-    <string name="settings_adaptive_touch_hint">Adjusts key centers for tapping and swipe typing to your grip locally without storing typed text.</string>
+    <string name="settings_adaptive_touch_hint">Adjusts key centers to your grip. Also controls swipe adaptation until you set it separately.</string>
+    <string name="settings_adaptive_swipe">Adaptive swipe</string>
+    <string name="settings_adaptive_swipe_hint">Learns where you start and end a swipe. In Russian it also learns how you turn between letters. Works on your phone with autocorrect off.</string>
     <string name="settings_adaptive_taps_label">Tap typing</string>
     <string name="settings_adaptive_swipe_label">Swipe typing</string>
     <string name="settings_adaptive_state_off">Off</string>
@@ -41,10 +49,15 @@
     <string name="settings_adaptive_state_stock">Stock</string>
     <string name="settings_adaptive_taps_off_empty">Turn on Adaptive touch above.</string>
     <string name="settings_adaptive_taps_off_saved">Saved taps: %1$,d (not applied while off)</string>
-    <string name="settings_adaptive_swipe_off_empty">Turn on Adaptive touch above.</string>
+    <string name="settings_adaptive_swipe_off_empty">Turn on Adaptive swipe above.</string>
     <string name="settings_adaptive_swipe_off_saved">Saved swipes: %1$,d (not applied while off)</string>
     <string name="settings_adaptive_taps_empty">Needs %1$,d taps across %2$d sessions</string>
-    <string name="settings_adaptive_swipe_empty">Needs %1$,d swipes across %2$d sessions (or %3$,d in one)</string>
+    <string name="settings_path_learning">Russian · %1$d of %2$d swipes before the first check</string>
+    <plurals name="settings_path_count">
+        <item quantity="one">Russian · %1$,d swipe confirmed</item>
+        <item quantity="other">Russian · %1$,d swipes confirmed</item>
+    </plurals>
+    <string name="settings_path_standard">Unadjusted</string>
     <string name="settings_adaptive_taps_learning">%1$,d of %2$,d taps · sessions: %3$d of %4$d</string>
     <string name="settings_adaptive_swipe_learning">%1$,d of %2$,d swipes · sessions: %3$d of %4$d</string>
     <string name="settings_adaptive_swipe_learning_session">%1$,d of %2$,d swipes in 1st session (or reopen keyboard)</string>
