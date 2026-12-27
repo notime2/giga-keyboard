@@ -15,6 +15,7 @@ final class HeldKeys {
         boolean startHold();
         boolean validHold();
         long repeatDelete(int index);
+        void swipeDelete();
         void moveCursor(int dir);
         void showQuickSymbols();
         void hideQuickSymbols(String choice);
@@ -24,6 +25,7 @@ final class HeldKeys {
     static final long DELETE_DELAY = 360, DELETE_INTERVAL = 76, SYMBOL_DELAY = 190;
     private static final long SPACE_HOLD_MS = 250;
     private enum SpaceMode { NONE, TAP, SWIPE, CURSOR }
+    private enum DeleteMode { NONE, TAP, SWIPE, REPEAT }
     private final SwipeBoard board;
     private final Action action;
     private final int slop;
@@ -31,8 +33,10 @@ final class HeldKeys {
     private final Map<View,String> symbols = new LinkedHashMap<>();
     private View deleteKey, quickKey, spaceKey, languageKey, originalKey, highlighted;
     private Rect originalBounds;
-    private boolean owns, deleting, repeating, expanded;
+    private boolean owns, expanded;
     private SpaceMode spaceMode=SpaceMode.NONE;
+    private DeleteMode deleteMode=DeleteMode.NONE;
+    private boolean deleteSwipeEnabled;
     private int pointer, repeats;
     private float x,y,downX,downY,lastStep;
     private final int[] location = new int[2];
@@ -49,7 +53,7 @@ final class HeldKeys {
         highlight(null);
         deleteKey=null; quickKey=null; spaceKey=null; languageKey=null; symbols.clear();
     }
-    void deleteKey(View key) { deleteKey=key; }
+    void deleteKey(View key, boolean swipeEnabled) { deleteKey=key; deleteSwipeEnabled=swipeEnabled; }
     void quickKey(View key) { quickKey=key; }
     void spaceKey(View key, View language) { spaceKey=key; languageKey=language; }
     void symbolKey(View key,String text) { symbols.put(key,text); }
@@ -79,7 +83,7 @@ final class HeldKeys {
     void refreshHighlight() { if(expanded) highlight(chosen()); }
 
     private void onTimer() {
-        SwipeStatus.trace("held timer: owns="+owns+" original="+(originalKey!=null)+" valid="+action.validHold()+" deleting="+deleting);
+        SwipeStatus.trace("held timer: owns="+owns+" original="+(originalKey!=null)+" valid="+action.validHold()+" delete="+deleteMode);
         if(!owns || originalKey==null || !action.validHold()) {
             finish(null,null);
             return;
@@ -89,8 +93,9 @@ final class HeldKeys {
                 board.showCursorHint(originalKey);
                 board.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
             }
-        } else if(deleting) {
-            repeating=true;
+        } else if(deleteMode!=DeleteMode.NONE) {
+            if(deleteMode==DeleteMode.SWIPE) return;
+            deleteMode=DeleteMode.REPEAT;
             long next=action.repeatDelete(repeats++);
             if(next>0) board.postDelayed(timer,next);
             else finish(null,null);
@@ -113,11 +118,12 @@ final class HeldKeys {
             if(SwipeStatus.debug) SwipeStatus.trace("held down: key="+(key==null ? "none" : key==deleteKey ? "delete" : key==spaceKey ? "space" : "123")+" raw="+x+","+y);
             if(key==null || !action.startHold()) return false;
             pointer=event.getPointerId(0); owns=true;
-            originalKey=key; originalBounds=bounds(key); deleting=key==deleteKey;
+            originalKey=key; originalBounds=bounds(key);
+            deleteMode=key==deleteKey ? DeleteMode.TAP : DeleteMode.NONE;
             spaceMode=key==spaceKey ? SpaceMode.TAP : SpaceMode.NONE;
             downX=x; downY=y; repeats=0;
             key.setPressed(true);
-            if(deleting) board.postDelayed(timer,DELETE_DELAY);
+            if(deleteMode==DeleteMode.TAP) board.postDelayed(timer,DELETE_DELAY);
             else if(key==quickKey) board.postDelayed(timer,SYMBOL_DELAY);
             else if(key==spaceKey) {
                 long remaining=event.getDownTime()+SPACE_HOLD_MS-SystemClock.uptimeMillis();
@@ -137,18 +143,41 @@ final class HeldKeys {
         x=event.getRawX(); y=event.getRawY();
         if(spaceMode!=SpaceMode.NONE) {
             handleSpace(event);
+        } else if(deleteMode!=DeleteMode.NONE) {
+            handleDelete(type);
         } else if(type==MotionEvent.ACTION_MOVE) {
             if(expanded) refreshHighlight();
             else if(originalKey!=null && !inside(originalBounds,x,y,slop)) finish(null,null);
         } else if(type==MotionEvent.ACTION_UP) {
             if(expanded) finish(symbols.get(chosen()),null);
             else {
-                boolean tap=originalKey!=null && !repeating && inside(originalBounds,x,y,slop);
+                boolean tap=originalKey!=null && inside(originalBounds,x,y,slop);
                 finish(null,tap ? originalKey : null);
             }
         }
         if(type==MotionEvent.ACTION_UP) owns=false;
         return true;
+    }
+
+    private void handleDelete(int type) {
+        float left=downX-x;
+        // Once the finger starts sliding, neither a pause nor a return to the key may delete a character.
+        if(deleteSwipeEnabled && deleteMode==DeleteMode.TAP && left>slop) {
+            board.removeCallbacks(timer);
+            deleteMode=DeleteMode.SWIPE;
+            originalKey.setPressed(false);
+        }
+        if(deleteMode==DeleteMode.SWIPE) {
+            if(type==MotionEvent.ACTION_UP) {
+                if(x<originalBounds.left && left>=swipeDistance && left>=2*Math.abs(y-downY))
+                    action.swipeDelete();
+                finish(null,null);
+            }
+        } else if(!inside(originalBounds,x,y,slop)) {
+            finish(null,null);
+        } else if(type==MotionEvent.ACTION_UP) {
+            finish(null,deleteMode==DeleteMode.TAP ? originalKey : null);
+        }
     }
 
     private void handleSpace(MotionEvent event) {
@@ -184,7 +213,8 @@ final class HeldKeys {
         SwipeStatus.trace("held end: expanded="+expanded+" chosen="+(choice!=null)+" tap="+(click!=null));
         View original=originalKey;
         boolean wasExpanded=expanded;
-        originalKey=null; originalBounds=null; expanded=false; deleting=false; repeating=false;
+        originalKey=null; originalBounds=null; expanded=false;
+        deleteMode=DeleteMode.NONE;
         spaceMode=SpaceMode.NONE;
         if(original!=null) original.setPressed(false);
         highlight(null);

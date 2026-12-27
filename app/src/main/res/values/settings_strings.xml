@@ -76,7 +76,9 @@
     <string name="settings_adaptive_touch_reset">Сбросить адаптацию касаний</string>
     <string name="settings_adaptive_touch_reset_done">Адаптация касаний сброшена.</string>
     <string name="settings_delete_words">Удерживать ⌫: сначала символы, потом слова</string>
-    <string name="settings_delete_words_hint">Выключено: по одному символу до отпускания.</string>
+    <string name="settings_delete_words_hint">Если выключено, удержание ⌫ удаляет по одному символу.</string>
+    <string name="settings_swipe_delete_word">Удаление слова свайпом</string>
+    <string name="settings_swipe_delete_word_hint">Проведите от ⌫ влево и отпустите палец. Для отмены верните палец на ⌫.</string>
     <string name="settings_number_row">Ряд цифр над буквами</string>
     <string name="settings_letter_symbols">Символы на буквах (удержание)</string>
     <string name="settings_letter_symbols_hint">Подсказка в углу клавиши. Удержите букву и отпустите или проведите к нужному знаку.</string>
@@ -114,7 +116,7 @@
     <string name="settings_guide_voice">Диктовка</string>
     <string name="settings_guide_voice_body">Нажмите микрофон справа от пробела, говорите и нажмите его снова — или держите микрофон, пока говорите. За раз до %1$d секунд. Кнопка «✕» в панели прерывает диктовку. Текст не отправляется сам.</string>
     <string name="settings_guide_letters">Буквы и регистр</string>
-    <string name="settings_guide_letters_body">Для смены языка нажмите RU/EN или быстро проведите по пробелу влево или вправо. Свайп можно отключить в настройках. Чтобы переместить курсор, удержите пробел и сдвиньте палец. Удержание е вводит ё. Двойной пробел ставит точку. Двойной Shift включает и выключает Caps Lock. Удержание ⌫ удаляет символы или слова по настройке. Удержание запятой открывает настройки.</string>
+    <string name="settings_guide_letters_body">Для смены языка нажмите RU/EN или быстро проведите по пробелу влево или вправо. Чтобы переместить курсор, удержите пробел и сдвиньте палец. Удержание е вводит ё. Двойной пробел ставит точку. Двойной Shift включает и выключает Caps Lock. Свайп влево от ⌫ удаляет слово. Смену языка и удаление слова свайпом можно отключить по отдельности. Удержание ⌫ удаляет символы или слова по настройке. Удержание запятой открывает настройки.</string>
     <string name="settings_guide_symbols">Символы</string>
     <string name="settings_guide_symbols_body">Удержите «123», проведите к знаку и отпустите. Кнопка «=\\&lt;» в разделе «123» открывает вторую страницу символов.</string>
     <string name="settings_guide_privacy">Приватность</string>

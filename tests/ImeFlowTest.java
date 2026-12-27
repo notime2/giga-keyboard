@@ -122,9 +122,11 @@ public final class ImeFlowTest extends Instrumentation {
                 finish(-1,out); return;
             }
             if(holds) {
-                focus(app.normal);
+                resetAndFocus(app.normal);
                 testHolds();
-                out.putString("stream","\nPASS: short and repeating delete, grapheme delete, 123 hold-and-slide, cancelled release, normal 123 tap, letter-hold popup (ё, @).\n");
+                testDeleteSwipe();
+                testDeleteSwipeSetting();
+                out.putString("stream","\nPASS: tap, repeat and swipe delete, swipe switch on/off, cancellation, selections, protected fields, 123 hold-and-slide, letter-hold popup (ё, @).\n");
                 finish(-1,out);
                 return;
             }
@@ -293,7 +295,11 @@ public final class ImeFlowTest extends Instrumentation {
     }
 
     private void dragSpace(int dxDp, int dyDp, long holdMs, int endAction) {
-        Rect key=find("Пробел");
+        dragKey("Пробел",dxDp,dyDp,holdMs,endAction);
+    }
+
+    private void dragKey(String label,int dxDp,int dyDp,long holdMs,int endAction) {
+        Rect key=find(label);
         float x=key.exactCenterX(), y=key.exactCenterY();
         float density=app.getResources().getDisplayMetrics().density;
         long down=SystemClock.uptimeMillis();
@@ -516,6 +522,99 @@ public final class ImeFlowTest extends Instrumentation {
         }
         resetAndFocus(app.privateText);
         gesture(new Rect[]{findLetterKey("е")},ViewConfiguration.getLongPressTimeout()+180); expect("ё");
+    }
+
+    private void swipeDelete() {
+        dragKey("Удалить",-60,0,0,MotionEvent.ACTION_UP);
+    }
+
+    private void testDeleteSwipeSetting() {
+        String[] labels={"Удаление слова свайпом","Swipe to delete a word"};
+        String seed="раз два три";
+        try {
+            setSetupSwitch(false,labels);
+            resetAndFocus(app.normal);
+            setText(seed);
+            swipeDelete(); expectQuiet("delete swipe off",seed);
+            tap("123");
+            swipeDelete(); expectQuiet("delete swipe off on symbols",seed);
+            touchKey("Удалить"); expect("раз два тр");
+            gesture(new Rect[]{find("Удалить")},650);
+            SystemClock.sleep(200);
+            String shorter=readText(field);
+            if(shorter.length()>=seed.length()-2 || !seed.startsWith(shorter))
+                throw new AssertionError("Turning off swipe also disabled repeat delete");
+        } finally {
+            setSetupSwitch(true,labels);
+        }
+        resetAndFocus(app.normal);
+        setText(seed);
+        swipeDelete(); expect("раз два ");
+    }
+
+    private void testDeleteSwipe() {
+        setText("мы ");
+        touchWord("дома"); expect("мы дома");
+        swipeDelete(); expect("мы ");
+        glide("чтото"); expect("мы что-то ");
+        swipeDelete(); expect("мы ");
+        tap("RU");
+        setText("we don't  go");
+        runOnMainSync(()->field.setSelection(10));
+        swipeDelete(); expect("we go");
+        tap("123");
+        setText("hello 👩‍💻 ");
+        swipeDelete(); expect("hello ");
+        tap("ABC");
+        tap("EN");
+
+        String seed="раз два три";
+        setText(seed);
+        dragKey("Удалить",-16,0,0,MotionEvent.ACTION_UP);
+        dragKey("Удалить",-48,-54,0,MotionEvent.ACTION_UP);
+        dragKey("Удалить",-72,0,0,MotionEvent.ACTION_CANCEL);
+        expectQuiet("short, diagonal and cancelled delete swipes",seed);
+
+        Rect key=find("Удалить");
+        float x=key.exactCenterX(), y=key.exactCenterY();
+        float left=x-80*app.getResources().getDisplayMetrics().density;
+        long down=SystemClock.uptimeMillis();
+        inject(down,MotionEvent.ACTION_DOWN,x,y);
+        inject(down,MotionEvent.ACTION_MOVE,left,y);
+        SystemClock.sleep(500);
+        expect(seed); // Crossing the hold timeout mid-swipe must not start repeating.
+        inject(down,MotionEvent.ACTION_MOVE,x,y);
+        inject(down,MotionEvent.ACTION_UP,x,y);
+        expectQuiet("return to delete key",seed);
+
+        Rect[] pair={key,findLetterKey("м")};
+        down=SystemClock.uptimeMillis();
+        pointers(down,MotionEvent.ACTION_DOWN,pair,0);
+        inject(down,MotionEvent.ACTION_MOVE,left,y);
+        pointers(down,MotionEvent.ACTION_POINTER_DOWN | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT),pair,0,1);
+        pointers(down,MotionEvent.ACTION_POINTER_UP | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT),pair,0,1);
+        inject(down,MotionEvent.ACTION_UP,left,y);
+        expectQuiet("second finger cancels delete swipe",seed);
+
+        dragKey("Удалить",-160,4,0,MotionEvent.ACTION_UP);
+        expect("раз два ");
+        runOnMainSync(()->field.setSelection(4,7));
+        swipeDelete(); expect("раз  ");
+        runOnMainSync(()->field.setSelection(0));
+        swipeDelete(); expectQuiet("at start of editor","раз  ");
+
+        setText("тест абвгдежзийклмнопрст");
+        dragKey("Удалить",-60,0,520,MotionEvent.ACTION_UP);
+        SystemClock.sleep(250);
+        String repeated=readText(field);
+        if(!repeated.startsWith("тест абв") || repeated.endsWith("ст"))
+            throw new AssertionError("Swipe after repeat must not delete the whole word: "+repeated);
+
+        for(EditText editor:new EditText[]{app.privateText,app.password}) {
+            resetAndFocus(editor);
+            setText(seed);
+            swipeDelete(); expectQuiet("protected editor",seed);
+        }
     }
 
     private void testHolds() {
@@ -1406,6 +1505,9 @@ public final class ImeFlowTest extends Instrumentation {
             if(findNode("RU","EN").getText().toString().equals("EN")) tap("EN");
             SystemClock.sleep(1200); // allow background AssetManager.openFd() mmap load
 
+            touchWord("привкт"); touchKey("Пробел");
+            expect("Привет ");
+            swipeDelete(); expect("");
             touchWord("привкт"); touchKey("Пробел");
             expect("Привет ");
             touchKey("Удалить");

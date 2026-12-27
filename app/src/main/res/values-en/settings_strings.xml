@@ -72,7 +72,9 @@
     <string name="settings_adaptive_touch_reset">Reset touch adaptation</string>
     <string name="settings_adaptive_touch_reset_done">Touch adaptation reset.</string>
     <string name="settings_delete_words">Hold ⌫: delete characters, then words</string>
-    <string name="settings_delete_words_hint">When off, holding ⌫ deletes one character at a time until you lift your finger.</string>
+    <string name="settings_delete_words_hint">When off, holding ⌫ deletes one character at a time.</string>
+    <string name="settings_swipe_delete_word">Swipe to delete a word</string>
+    <string name="settings_swipe_delete_word_hint">Swipe left from ⌫ and lift your finger to delete one word. Slide back to ⌫ to cancel.</string>
     <string name="settings_number_row">Number row above letters</string>
     <string name="settings_letter_symbols">Hold letters for symbols</string>
     <string name="settings_letter_symbols_hint">Look for the symbol in the corner of each key. Hold the letter, then lift your finger or slide to another symbol.</string>
@@ -110,7 +112,7 @@
     <string name="settings_guide_voice">Dictation</string>
     <string name="settings_guide_voice_body">Tap the microphone to the right of the space bar, speak, then tap it again. Or hold the microphone while speaking. You can record for up to %1$d seconds at a time. Tap ✕ above the keys to cancel. Dictated text is never sent automatically.</string>
     <string name="settings_guide_letters">Letters and capitalization</string>
-    <string name="settings_guide_letters_body">Tap RU/EN or swipe left or right on the space bar to switch languages. You can turn this gesture off in settings. Hold the space bar, then slide to move the cursor. Hold е to type ё. Double-tap Space to insert a period. Double-tap Shift to turn Caps Lock on or off. Hold ⌫ to delete characters or words, depending on your settings. Hold the comma key to open settings.</string>
+    <string name="settings_guide_letters_body">Tap RU/EN or swipe left or right on the space bar to switch languages. Hold the space bar, then slide to move the cursor. Hold е to type ё. Double-tap Space to insert a period. Double-tap Shift to turn Caps Lock on or off. Swipe left from ⌫ to delete a word. You can turn off the language and word deletion gestures separately. Hold ⌫ to delete characters or words, depending on your settings. Hold the comma key to open settings.</string>
     <string name="settings_guide_symbols">Symbols</string>
     <string name="settings_guide_symbols_body">Hold 123, slide to a symbol, then lift your finger. On the 123 layout, tap =\\&lt; to open the second page of symbols.</string>
     <string name="settings_guide_privacy">Privacy</string>
