@@ -656,6 +656,9 @@ public final class SetupActivity extends Activity {
         toggle(card, getString(R.string.settings_delete_words), SwipePrefs.deleteWords(this),
             (v, checked) -> SwipePrefs.deleteWords(this, checked));
         text(card, getString(R.string.settings_delete_words_hint), 14, false, theme.muted, 4);
+        toggle(card, getString(R.string.settings_swipe_delete_word), SwipePrefs.swipeDeleteWord(this),
+            (v, checked) -> SwipePrefs.swipeDeleteWord(this, checked));
+        text(card, getString(R.string.settings_swipe_delete_word_hint), 14, false, theme.muted, 4);
         toggle(card, getString(R.string.settings_number_row), SwipePrefs.numberRow(this),
             (v, checked) -> SwipePrefs.numberRow(this, checked));
         boolean symbolsOn = SwipePrefs.letterSymbols(this);

@@ -263,7 +263,10 @@ public final class TypingSmoke {
         System.out.println("Double space eligibility passed");
         require(DeleteRule.wordUnits("привет мир  ") == 5, "trailing spaces + word");
         require(DeleteRule.wordUnits("слово, ") == 2, "trailing spaces + one punctuation mark");
+        require(DeleteRule.wordUnits("ну что-то ") == 7, "hyphenated swipe and its automatic space");
         require(DeleteRule.wordUnits("don't") == 5, "apostrophe inside word");
+        require(DeleteRule.wordUnits("we don’t") == 5, "typographic apostrophe inside word");
+        require(DeleteRule.wordUnits("у мо\u0301ря") == 5, "stress mark inside word");
         require(DeleteRule.wordUnits("a\uD83D\uDE00") == 2, "emoji surrogate pair stays whole");
         require(DeleteRule.wordUnits("") == 0, "empty input");
         require(DeleteRule.wordUnits("текст") == 5, "plain word");

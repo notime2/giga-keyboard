@@ -593,6 +593,11 @@ public final class GigaKeyboard extends InputMethodService {
             }
             @Override public boolean validHold() { return heldEditorStillActive(); }
             @Override public long repeatDelete(int index) { return repeatDeleteImpl(index); }
+            @Override public void swipeDelete() {
+                // If the last glide is still decoding, cancel it and leave the preceding word intact.
+                if (pendingSwipe != 0) invalidatePendingEdit();
+                else deleteWord();
+            }
             @Override public void moveCursor(int dir) {
                 clearAutocorrectTransient(true);
                 edited();
@@ -2827,26 +2832,33 @@ public final class GigaKeyboard extends InputMethodService {
         return deleted;
     }
     private long repeatDeleteImpl(int index) {
+        if (deleteWords && index >= 10 && deleteWord()) {
+            return Math.max(120, Math.round(300 * Math.pow(0.85, index - 10)));
+        }
+        return deleteOne() ? HeldKeys.DELETE_INTERVAL : 0;
+    }
+    private boolean deleteWord() {
         InputConnection c = getCurrentInputConnection();
         EditorInfo e = getCurrentInputEditorInfo();
-        if (!deleteWords || index < 10 || c == null || !canDictate(e) || !unselected(c)) {
-            return deleteOne() ? HeldKeys.DELETE_INTERVAL : 0;
+        if (c == null || !canDictate(e)) return false;
+        boolean selected = !unselected(c);
+        int units = 0;
+        if (!selected) {
+            CharSequence before = c.getTextBeforeCursor(256, 0);
+            if (before == null || before.length() == 0) return false;
+            units = DeleteRule.wordUnits(before);
         }
-        CharSequence before = c.getTextBeforeCursor(256, 0);
-        int units = before == null ? 0 : DeleteRule.wordUnits(before);
-        boolean deleted = false;
-        if (units > 0) {
-            clearAutocorrectTransient(true);
-            discardMotion();
-            if (adaptiveTouchEnabled) adaptiveLabels.onNonLetter(SystemClock.uptimeMillis());
-            edited();
-            c.beginBatchEdit();
-            try { deleted = c.deleteSurroundingText(units, 0); } finally { c.endBatchEdit(); }
-        }
-        if (!deleted) return deleteOne() ? HeldKeys.DELETE_INTERVAL : 0;
+        clearAutocorrectTransient(true);
+        edited();
+        boolean deleted;
+        c.beginBatchEdit();
+        try {
+            deleted = selected ? c.commitText("", 1) : c.deleteSurroundingText(units, 0);
+        } finally { c.endBatchEdit(); }
+        if (!deleted) return false;
         refreshCaps();
         offerWord(false);
-        return Math.max(120, Math.round(300 * Math.pow(0.85, index - 10)));
+        return true;
     }
     private void enter() {
         clearAutocorrectTransient(true);

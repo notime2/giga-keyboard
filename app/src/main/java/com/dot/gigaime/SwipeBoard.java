@@ -169,7 +169,7 @@ final class SwipeBoard extends LinearLayout {
         held.clearKeys();
         cancelHold();
     }
-    void holdDelete(View key) { held.deleteKey(key); }
+    void holdDelete(View key) { held.deleteKey(key, SwipePrefs.swipeDeleteWord(getContext())); }
     void holdSpace(View key, View languageKey) { spaceKey = key; held.spaceKey(key, languageKey); }
     void holdSymbols(View key) { held.quickKey(key); }
     void holdSettings(View key) { settingsKey = key; }
