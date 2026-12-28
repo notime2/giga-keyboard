@@ -385,6 +385,14 @@ public final class TypingSmoke {
             double cInk = wcagContrast(p.kbInk, p.kbKeyPrimary);
             require(cProm > cHint && cProm < cInk && cProm >= 7.0 && (cInk - cProm) < (cProm - cHint),
                 "prominent hints sit cleanly closer to main key ink than default hints");
+            double brightKey = wcagContrast(ThemePalette.MIC_HIGHLIGHT, p.kbKeyPrimary);
+            double brightIcon = wcagContrast(ThemePalette.MIC_HIGHLIGHT_INK, ThemePalette.MIC_HIGHLIGHT);
+            require(brightKey >= 3.0 && brightIcon >= 4.5,
+                "highlighted microphone stands out from nearby keys and keeps a legible icon");
+            double softKey = wcagContrast(p.kbMicSoft, p.kbKeyPrimary);
+            double softIcon = wcagContrast(p.kbMicSoftInk, p.kbMicSoft);
+            require(softKey > 1.3 && softKey < brightKey && softIcon >= 4.5 && softIcon < brightIcon,
+                "soft microphone reduces contrast while keeping the key distinct and its icon legible");
             int idle = p.ledIdleFill;
             int r = (idle >> 16) & 0xFF, g = (idle >> 8) & 0xFF, b = idle & 0xFF;
             require(r >= 80 && r <= 175 && g >= 95 && g <= 185 && b >= 110 && b <= 200,
@@ -393,7 +401,7 @@ public final class TypingSmoke {
                 && ThemePalette.lerpRgb(p.ledIdleFill, p.ledLitFill, 1f) == p.ledLitFill,
                 "LED lerp endpoints preserve exact colors");
         }
-        System.out.println("ThemePalette: mode resolution, dark/AMOLED hierarchy, prominent hints and LED bounds passed");
+        System.out.println("ThemePalette: mode resolution, dark/AMOLED hierarchy, prominent hints, microphone contrast and LED bounds passed");
     }
 
     private static String unescape(String s) {

@@ -684,9 +684,21 @@ public final class GigaKeyboard extends InputMethodService {
             bottom, ",", "Запятая, удерживать для настроек", .8f, keyH, theme.kbKeyPrimary, theme.kbInk, 19 * keyTextScale, () -> insert(","));
         if(quickSymbols) letters.quickSymbol(comma,",");
         else letters.holdSettings(comma);
+        boolean micLeft = SwipePrefs.micLeft(this);
+        if (micLeft) addMicKey(bottom);
         letters.holdSpace(button(bottom, "", "Пробел", 3.3f, keyH, theme.kbKeyPrimary, theme.kbInk, 14, this::space),
             SwipePrefs.spaceSwipeLanguage(this) ? language : null);
-        mic = key(new MicKey(this, theme), bottom, "", "Начать диктовку", 1.08f, keyH, theme.kbKeyPrimary, theme.kbInk, 14, this::toggleMic);
+        if (!micLeft) addMicKey(bottom);
+        TextView period=button(bottom, ".", null, .8f, keyH, theme.kbKeyPrimary, theme.kbInk, 19 * keyTextScale, () -> insert("."));
+        if(quickSymbols) letters.quickSymbol(period,".");
+        key(KeyIcons.enterKey(this, theme.kbInk), bottom, "", "Ввод", 1.15f, keyH, theme.kbKeySecondary, theme.kbInk, 19, this::enter);
+        renderStatus();
+    }
+
+    private void addMicKey(LinearLayout bottom) {
+        MicKey button = new MicKey(this, theme, SwipePrefs.micHighlight(this), SwipePrefs.micSoft(this));
+        mic = key(button, bottom, "", "Начать диктовку",
+            1.08f, keyH, theme.kbKeyPrimary, theme.kbInk, 14, this::toggleMic);
         MicGesture micGesture = new MicGesture();
         mic.setOnTouchListener((v, event) -> {
             int a = event.getActionMasked();
@@ -703,10 +715,6 @@ public final class GigaKeyboard extends InputMethodService {
             }
             return true;
         });
-        TextView period=button(bottom, ".", null, .8f, keyH, theme.kbKeyPrimary, theme.kbInk, 19 * keyTextScale, () -> insert("."));
-        if(quickSymbols) letters.quickSymbol(period,".");
-        key(KeyIcons.enterKey(this, theme.kbInk), bottom, "", "Ввод", 1.15f, keyH, theme.kbKeySecondary, theme.kbInk, 19, this::enter);
-        renderStatus();
     }
 
     private void charRow(String chars) { charRow(chars, -1); }

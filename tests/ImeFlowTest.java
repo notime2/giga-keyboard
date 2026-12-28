@@ -39,7 +39,8 @@ public final class ImeFlowTest extends Instrumentation {
     private static final String[] MANUAL_VIBRATION = {"Ручной", "Manual"};
     private static final String[] MECHANICAL_VIBRATION = {"Механические клавиши", "Mechanical keys"};
     private static final String[] VIBRATION_DURATION = {"Длительность вибрации", "Vibration duration"};
-    private boolean clipboardSuite;
+    private static final String MIC_IDLE = "Начать диктовку. Удерживайте, чтобы говорить, пока держите";
+    private boolean clipboardSuite, micKey;
     private UiAutomation ui;
     private FixtureActivity app;
     private boolean holds, symbols, choices, comma, suggestions, autocorrect, learning;
@@ -64,6 +65,7 @@ public final class ImeFlowTest extends Instrumentation {
         spaceLanguage=args!=null && "space-language".equals(args.getString("suite"));
         keyPress=args!=null && "key-press".equals(args.getString("suite"));
         keyVibration=args!=null && "key-vibration".equals(args.getString("suite"));
+        micKey=args!=null && "mic-key".equals(args.getString("suite"));
         filters=args!=null && "filters".equals(args.getString("suite"));
         dictationEdits=args!=null && "dictation-edits".equals(args.getString("suite"));
         acMode=args!=null && args.getString("mode")!=null ? args.getString("mode") : "on";
@@ -88,6 +90,11 @@ public final class ImeFlowTest extends Instrumentation {
                 });
                 if(failure[0]!=null) throw new AssertionError(failure[0]);
                 out.putString("stream","\nPASS: dictation ranges, both selection directions, moved cursor and truncated input.\n");
+                finish(-1,out); return;
+            }
+            if(micKey) {
+                testMicKey();
+                out.putString("stream","\nPASS: microphone position, regular/bright/soft colors, saved intensity, RU/EN, both symbol pages, space and protected fields.\n");
                 finish(-1,out); return;
             }
             if(keyVibration) {
@@ -808,12 +815,95 @@ public final class ImeFlowTest extends Instrumentation {
         find("й");
     }
 
+    private enum MicColor { REGULAR, BRIGHT, SOFT }
+
+    // Dedicated emulator with all microphone switches initially off.
+    private void testMicKey() throws IOException {
+        String[] left={"Слева от пробела","Left of the space bar"};
+        String[] highlight={"Оранжевый фон","Orange background"};
+        String[] soft={"Менее яркая кнопка","Softer color"};
+        resetAndFocus(app.normal);
+        checkMicKey(false,MicColor.REGULAR,true);
+        openSetup();
+        if(setupControl(soft).isEnabled()) throw new AssertionError("Intensity must require orange background");
+        returnToFixture();
+        try {
+            setSetupSwitch(true,left);
+            resetAndFocus(app.normal);
+            checkMicKey(true,MicColor.REGULAR,true);
+            setSetupSwitch(true,highlight);
+            resetAndFocus(app.normal);
+            if("EN".contentEquals(findNode("EN","RU").getText())) tap("EN");
+            checkMicKey(true,MicColor.BRIGHT,true);
+            testIdleLamp();
+            saveScreenshot("mic-left-highlighted.png");
+            setSetupSwitch(true,soft);
+            resetAndFocus(app.normal);
+            checkMicKey(true,MicColor.SOFT,true);
+            testIdleLamp();
+            saveScreenshot("mic-left-soft.png");
+            touchKey("Пробел"); expect(" ");
+            tap("RU");
+            checkMicKey(true,MicColor.SOFT,true);
+            tap("123");
+            checkMicKey(true,MicColor.SOFT,true);
+            tap("Дополнительные символы");
+            checkMicKey(true,MicColor.SOFT,true);
+            tap("ABC");
+            tap("EN");
+            for(EditText editor:new EditText[]{app.privateText,app.password}) {
+                resetAndFocus(editor);
+                checkMicKey(true,MicColor.REGULAR,false);
+            }
+            setSetupSwitch(false,left);
+            resetAndFocus(app.normal);
+            checkMicKey(false,MicColor.SOFT,true);
+            setSetupSwitch(false,highlight);
+            resetAndFocus(app.normal);
+            checkMicKey(false,MicColor.REGULAR,true);
+            setSetupSwitch(true,highlight);
+            resetAndFocus(app.normal);
+            checkMicKey(false,MicColor.SOFT,true);
+            setSetupSwitch(false,soft);
+            resetAndFocus(app.normal);
+            checkMicKey(false,MicColor.BRIGHT,true);
+        } finally {
+            setSetupSwitch(false,left);
+            setSetupSwitch(false,soft);
+            setSetupSwitch(false,highlight);
+        }
+        resetAndFocus(app.normal);
+        checkMicKey(false,MicColor.REGULAR,true);
+    }
+
+    private void checkMicKey(boolean left, MicColor expected, boolean enabled) {
+        AccessibilityNodeInfo node=findNode(enabled ? MIC_IDLE : "Диктовка недоступна в этом поле");
+        Rect mic=new Rect(), space=find("Пробел");
+        node.getBoundsInScreen(mic);
+        int gap=left ? space.left-mic.right : mic.left-space.right;
+        if(node.isEnabled()!=enabled || mic.centerY()!=space.centerY() || gap<0 || gap>mic.width()/2)
+            throw new AssertionError("Unexpected microphone position or state: "+mic+" next to "+space);
+        android.graphics.Bitmap screenshot=ui.takeScreenshot();
+        if(screenshot==null) throw new AssertionError("No microphone screenshot");
+        try {
+            // Sample the flat part of the key, away from the icon, lamp and rounded corners.
+            int fill=screenshot.getPixel(mic.left+mic.width()/5,mic.centerY());
+            int regular=screenshot.getPixel(space.centerX(),space.centerY());
+            int red=android.graphics.Color.red(fill), green=android.graphics.Color.green(fill), blue=android.graphics.Color.blue(fill);
+            boolean bright=red>230 && green>75 && green<180 && blue<80;
+            boolean soft=red>green+35 && green>blue && !bright && fill!=regular;
+            if((expected==MicColor.REGULAR && fill!=regular) || (expected==MicColor.BRIGHT && !bright)
+                    || (expected==MicColor.SOFT && !soft))
+                throw new AssertionError("Expected "+expected+" microphone, got "+Integer.toHexString(fill));
+        } finally { screenshot.recycle(); }
+    }
+
     private void testIdleLamp() {
         float d=app.getResources().getDisplayMetrics().density;
         long end=SystemClock.uptimeMillis()+3000;
         int matches;
         do {
-            Rect mic=find("Начать диктовку. Удерживайте, чтобы говорить, пока держите");
+            Rect mic=find(MIC_IDLE);
             android.graphics.Bitmap screenshot=ui.takeScreenshot();
             if(screenshot==null) throw new AssertionError("No screenshot");
             int x=Math.round(mic.right-9f*d), y=Math.round(mic.bottom-9f*d);

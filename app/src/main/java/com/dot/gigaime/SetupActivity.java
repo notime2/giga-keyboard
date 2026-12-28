@@ -343,6 +343,7 @@ public final class SetupActivity extends Activity {
 
         buildHero(content);
         buildSetupCard(content);
+        buildMicCard(content);
         buildSwipeCard(content);
         buildClipboardCard(content);
         buildDictionaryCard(content);
@@ -423,6 +424,22 @@ public final class SetupActivity extends Activity {
             startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)));
         imePickButton = tonal(card, getString(R.string.settings_ime_pick), v ->
             getSystemService(InputMethodManager.class).showInputMethodPicker());
+    }
+
+    private void buildMicCard(LinearLayout content) {
+        LinearLayout card = card(content);
+        heading(card, getString(R.string.settings_mic_key), 0);
+        toggle(card, getString(R.string.settings_mic_left), SwipePrefs.micLeft(this),
+            (v, checked) -> SwipePrefs.micLeft(this, checked));
+        Switch highlight = toggle(card, getString(R.string.settings_mic_highlight), SwipePrefs.micHighlight(this), null);
+        Switch soft = toggle(card, getString(R.string.settings_mic_soft), SwipePrefs.micSoft(this),
+            (v, checked) -> SwipePrefs.micSoft(this, checked));
+        soft.setPaddingRelative(dp(16), 0, 0, 0);
+        enabledLook(soft, highlight.isChecked());
+        highlight.setOnCheckedChangeListener((v, checked) -> {
+            SwipePrefs.micHighlight(this, checked);
+            enabledLook(soft, checked);
+        });
     }
 
     private TextView[] compactStatusRow(LinearLayout parent, String title, int topDp) {
