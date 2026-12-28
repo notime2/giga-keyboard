@@ -1,3 +1,8 @@
 <resources>
     <string name="app_name">ГигаТест</string>
+    <string name="settings_setup_intro">Для проверки виброотклика перейдите к шагу 3. Модель и микрофон нужны только для диктовки.</string>
+    <string name="settings_ime_disabled_hint">Включите ГигаТест в настройках Android и выберите для ввода.</string>
+    <string name="settings_ime_active_hint">Сейчас для ввода выбран ГигаТест.</string>
+    <string name="settings_demo_intro">Выберите ГигаТест и наберите несколько букв в поле ниже. Для проверки свайпа проведите по буквам п-р-и-в-е-т.</string>
+    <string name="settings_swipe_idle">Пока нет попыток. Выберите ГигаТест и проведите по буквам.</string>
 </resources>

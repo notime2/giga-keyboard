@@ -1,0 +1,3 @@
+<resources>
+    <bool name="default_system_key_vibration">false</bool>
+</resources>

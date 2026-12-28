@@ -144,7 +144,7 @@ final class SwipeBoard extends LinearLayout {
     }
     void syncPressSettings() {
         int pulseMs = SwipePrefs.KEY_VIBRATION.activeMillis(getContext());
-        keyPulse = KeyVibration.pulse(getContext(), pulseMs);
+        keyPulse = KeyVibration.pulse(this, pulseMs);
         // Both popup and HeldKeys long presses use this view. Cursor steps use the root view.
         setHapticFeedbackEnabled(pulseMs == 0);
         symbolHoldMs = SwipePrefs.SYMBOL_HOLD.activeMillis(getContext());

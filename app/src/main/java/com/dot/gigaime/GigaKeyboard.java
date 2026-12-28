@@ -332,7 +332,8 @@ public final class GigaKeyboard extends InputMethodService {
 
     private final SharedPreferences.OnSharedPreferenceChangeListener swipePrefListener = (prefs, key) -> {
         if (destroyed) return;
-        if (SwipePrefs.KEY_VIBRATION.matches(key) || SwipePrefs.SYMBOL_HOLD.matches(key)) {
+        if (SwipePrefs.KEY_VIBRATION.matches(key) || SwipePrefs.SYSTEM_KEY_VIBRATION.equals(key)
+                || SwipePrefs.MECHANICAL_KEY_VIBRATION.equals(key) || SwipePrefs.SYMBOL_HOLD.matches(key)) {
             if (letters != null) letters.syncPressSettings();
             return;
         }
@@ -398,6 +399,7 @@ public final class GigaKeyboard extends InputMethodService {
             setTheme(R.style.GigaImeTheme);
         }
         super.onCreate();
+        SwipePrefs.initKeyVibration(this);
         theme = SwipePrefs.theme(this);
         configureNavigationBar();
         SwipeStatus.debug=(getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0;

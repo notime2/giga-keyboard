@@ -266,17 +266,16 @@ public final class SetupActivity extends Activity {
         }
     }
 
+    private void styleChoice(Button button, boolean selected) {
+        int fill = selected ? theme.accent : theme.tonalBg;
+        styleButton(button, fill, fill, selected ? Color.WHITE : theme.tonalFg);
+        button.setSelected(selected);
+    }
+
     private void styleThemeButtons() {
         if (themeButtons == null) return;
         int mode = SwipePrefs.themeMode(this);
-        for (int i = 0; i < themeButtons.length; i++) {
-            boolean active = i == mode;
-            styleButton(themeButtons[i],
-                active ? theme.accent : theme.tonalBg,
-                active ? theme.accent : theme.tonalBg,
-                active ? Color.WHITE : theme.tonalFg);
-            themeButtons[i].setSelected(active);
-        }
+        for (int i = 0; i < themeButtons.length; i++) styleChoice(themeButtons[i], i == mode);
     }
 
     private void selectTheme(int mode) {
@@ -320,6 +319,7 @@ public final class SetupActivity extends Activity {
         setTheme(theme.dark ? android.R.style.Theme_Material_NoActionBar
             : android.R.style.Theme_Material_Light_NoActionBar);
         super.onCreate(state);
+        SwipePrefs.initKeyVibration(this);
         PersonalDictionary.warm(this);
         scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -675,10 +675,8 @@ public final class SetupActivity extends Activity {
         prominentSub[0] = text(card, getString(R.string.settings_prominent_symbols_hint), 14, false, theme.muted, 4);
         enabledLook(prominentSymbols[0], symbolsOn);
         prominentSub[0].setAlpha(symbolsOn ? 1f : 0.48f);
-        pressDuration(card, SwipePrefs.KEY_VIBRATION, R.string.settings_key_vibration,
-            getString(R.string.settings_key_vibration_hint), R.string.settings_vibration_duration);
-        symbolHoldHint = pressDuration(card, SwipePrefs.SYMBOL_HOLD, R.string.settings_symbol_hold,
-            "", R.string.settings_symbol_delay);
+        buildKeyVibration(card);
+        buildSymbolHold(card);
         text(card, getString(R.string.settings_theme), 16, true, theme.ink, 12);
         LinearLayout themeRowTop = row(card, 8);
         LinearLayout themeRowBottom = row(card, 8);
@@ -732,10 +730,62 @@ public final class SetupActivity extends Activity {
         slider.setProgressBackgroundTintList(ColorStateList.valueOf(theme.switchOffTrack));
     }
 
-    private TextView pressDuration(LinearLayout card, SwipePrefs.PressDuration option,
-                                   int title, String hint, int sliderLabel) {
-        Switch enabled = toggle(card, getString(title), option.enabled(this), null);
-        TextView description = text(card, hint, 14, false, theme.muted, 4);
+    private void buildKeyVibration(LinearLayout card) {
+        SwipePrefs.PressDuration option = SwipePrefs.KEY_VIBRATION;
+        Switch enabled = toggle(card, getString(R.string.settings_key_vibration), option.enabled(this), null);
+        TextView hint = text(card, "", 14, false, theme.muted, 4);
+        LinearLayout modes = row(card, 8);
+        Button system = tonal(modes, getString(R.string.settings_vibration_system), null);
+        Button manual = tonal(modes, getString(R.string.settings_vibration_manual), null);
+        LinearLayout duration = durationControls(card, option, R.string.settings_vibration_duration);
+        Button mechanical = tonal(card, getString(R.string.settings_vibration_mechanical), null);
+        TextView mechanicalHint = text(card, getString(R.string.settings_vibration_mechanical_note), 14, false, theme.muted, 4);
+        Runnable refreshMode = () -> {
+            boolean on = enabled.isChecked();
+            KeyVibration.Mode mode = SwipePrefs.vibrationMode(this);
+            modes.setVisibility(on ? View.VISIBLE : View.GONE);
+            int mechanicalVisibility = on && KeyVibration.supportsMechanicalMode() ? View.VISIBLE : View.GONE;
+            mechanical.setVisibility(mechanicalVisibility);
+            mechanicalHint.setVisibility(mechanicalVisibility);
+            duration.setVisibility(on && mode == KeyVibration.Mode.MANUAL ? View.VISIBLE : View.GONE);
+            styleChoice(system, mode == KeyVibration.Mode.SYSTEM);
+            styleChoice(manual, mode == KeyVibration.Mode.MANUAL);
+            styleChoice(mechanical, mode == KeyVibration.Mode.MECHANICAL);
+            if (!on) hint.setText(R.string.settings_key_vibration_hint);
+            else if (mode == KeyVibration.Mode.SYSTEM) hint.setText(R.string.settings_vibration_system_hint);
+            else if (mode == KeyVibration.Mode.MANUAL) hint.setText(R.string.settings_vibration_manual_hint);
+            else hint.setText(R.string.settings_vibration_mechanical_hint);
+        };
+        enabled.setOnCheckedChangeListener((v, checked) -> {
+            option.enabled(this, checked);
+            refreshMode.run();
+        });
+        View.OnClickListener select = v -> {
+            KeyVibration.Mode mode = v == mechanical ? KeyVibration.Mode.MECHANICAL
+                : v == system ? KeyVibration.Mode.SYSTEM : KeyVibration.Mode.MANUAL;
+            SwipePrefs.vibrationMode(this, mode);
+            refreshMode.run();
+            KeyVibration.pulse(v, option.millis(this)).run();
+        };
+        system.setOnClickListener(select);
+        manual.setOnClickListener(select);
+        mechanical.setOnClickListener(select);
+        refreshMode.run();
+    }
+
+    private void buildSymbolHold(LinearLayout card) {
+        SwipePrefs.PressDuration option = SwipePrefs.SYMBOL_HOLD;
+        Switch enabled = toggle(card, getString(R.string.settings_symbol_hold), option.enabled(this), null);
+        symbolHoldHint = text(card, "", 14, false, theme.muted, 4);
+        LinearLayout duration = durationControls(card, option, R.string.settings_symbol_delay);
+        duration.setVisibility(enabled.isChecked() ? View.VISIBLE : View.GONE);
+        enabled.setOnCheckedChangeListener((v, checked) -> {
+            option.enabled(this, checked);
+            duration.setVisibility(checked ? View.VISIBLE : View.GONE);
+        });
+    }
+
+    private LinearLayout durationControls(LinearLayout card, SwipePrefs.PressDuration option, int sliderLabel) {
         LinearLayout controls = row(card, 4);
         SeekBar slider = new SeekBar(this);
         styleSlider(slider);
@@ -749,18 +799,12 @@ public final class SetupActivity extends Activity {
         value.setMinWidth(dp(76));
         if (Build.VERSION.SDK_INT >= 30) value.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         controls.addView(value);
-        controls.setVisibility(enabled.isChecked() ? View.VISIBLE : View.GONE);
-        enabled.setOnCheckedChangeListener((v, checked) -> {
-            option.enabled(this, checked);
-            controls.setVisibility(checked ? View.VISIBLE : View.GONE);
-        });
-
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             private boolean dragging;
             private void save() {
                 int ms = slider.getProgress() * option.stepMs;
                 option.millis(SetupActivity.this, ms);
-                if (option == SwipePrefs.KEY_VIBRATION) KeyVibration.pulse(SetupActivity.this, ms).run();
+                if (option == SwipePrefs.KEY_VIBRATION) KeyVibration.pulse(slider, ms).run();
             }
             @Override public void onStartTrackingTouch(SeekBar bar) { dragging = true; }
             @Override public void onStopTrackingTouch(SeekBar bar) {
@@ -773,7 +817,7 @@ public final class SetupActivity extends Activity {
             }
         });
         showDuration(slider, value, slider.getProgress() * option.stepMs);
-        return description;
+        return controls;
     }
 
     private void showDuration(SeekBar slider, TextView value, int millis) {
