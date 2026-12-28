@@ -14,6 +14,7 @@ import android.content.Intent;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
+import android.net.Uri;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
@@ -150,7 +151,7 @@ public final class ImeFlowTest extends Instrumentation {
             }
             if(clipboardSuite) {
                 testClipboardPanel();
-                out.putString("stream","\nPASS: clipboard opt-in, privacy, selection, multiple paste, pins and deletion.\n");
+                out.putString("stream","\nPASS: clipboard opt-in, web links, address bars, privacy, selection, multiple paste, pins and deletion.\n");
                 finish(-1,out); return;
             }
             if(suggestions) {
@@ -980,10 +981,11 @@ public final class ImeFlowTest extends Instrumentation {
             tap(CLIP_OPEN);
             findNode("История пока пуста","No recent clips");
             tap("К клавиатуре","Back to keyboard");
-            for(EditText privateField:new EditText[]{app.privateText,app.password}) {
+            for(EditText privateField:new EditText[]{app.privateText,app.password,app.privateUrl}) {
                 focus(privateField);
                 expectQuiet("blocked field","",PASTE,CLIP_OPEN[0],CLIP_OPEN[1]);
-                setClipboard(clipboardText("blocked in private"));
+                setClipboard(privateField==app.privateUrl ? clipboardLink("https://private.example/")
+                    : clipboardText("blocked in private"));
                 expectQuiet("private copy","",PASTE,CLIP_OPEN[0],CLIP_OPEN[1]);
             }
             focus(app.normal);
@@ -993,8 +995,21 @@ public final class ImeFlowTest extends Instrumentation {
             extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE,true);
             sensitive.getDescription().setExtras(extras);
             setClipboard(sensitive);
+            expectQuiet("sensitive text","",PASTE);
+            ClipData sensitiveLink=clipboardLink("https://private.example/token");
+            sensitiveLink.getDescription().setExtras(extras);
+            setClipboard(sensitiveLink);
+            expectQuiet("sensitive link","",PASTE);
+            setClipboard(clipboardLink("content://com.dot.gigafixture/image/1"));
+            expectQuiet("content URI","",PASTE);
+            setClipboard(clipboardLink("https:///no-host"));
+            expectQuiet("missing web host","",PASTE);
             tap(CLIP_OPEN);
             findNode("История пока пуста","No recent clips");
+            tap("К клавиатуре","Back to keyboard");
+            testClipboardLinks();
+            resetAndFocus(app.normal);
+            tap(CLIP_OPEN);
             setClipboard(clipboardText("first fragment"));
             findNode("first fragment");
             setClipboard(clipboardText("second fragment"));
@@ -1033,6 +1048,47 @@ public final class ImeFlowTest extends Instrumentation {
         setClipboard(clipboardText("after disabling"));
         expectQuiet("disabled again","",PASTE,CLIP_OPEN[0],CLIP_OPEN[1]);
         setClipboard(clipboardText(""));
+    }
+
+    private static ClipData clipboardLink(String address) {
+        return ClipData.newRawUri("IME fixture",Uri.parse(address));
+    }
+
+    private void testClipboardLinks() {
+        String link="https://example.org/a%2Fb?q=тест&x=1+2#top";
+        setClipboard(clipboardLink(link));
+        tap(PASTE);
+        expect(link);
+        expectQuiet("link pasted once",link,PASTE);
+        ClipData original=app.getSystemService(ClipboardManager.class).getPrimaryClip();
+        if(original==null || !Uri.parse(link).equals(original.getItemAt(0).getUri()))
+            throw new AssertionError("Paste replaced the original URI");
+
+        focus(app.url);
+        findNode(CLIP_OPEN);
+        expectQuiet("address bar has no word suggestions","",NEXT_WORD,PASTE);
+        tap(CLIP_OPEN);
+        findNode(link);
+        tap("К клавиатуре","Back to keyboard");
+        setText("old");
+        runOnMainSync(()->field.selectAll());
+        String other="http://example.org:8080/path";
+        setClipboard(new ClipData("IME fixture",new String[]{ClipDescription.MIMETYPE_TEXT_URILIST},
+            new ClipData.Item(other)));
+        tap(PASTE);
+        expect(other);
+        expectQuiet("paste in address bar",other,PASTE,NEXT_WORD);
+        clear();
+        setClipboard(clipboardLink(link));
+        findNode(PASTE);
+        tap(CLIP_OPEN);
+        tap(link);
+        expect(link);
+        expectQuiet("history paste consumes the quick offer",link,PASTE,NEXT_WORD);
+        clear();
+        setClipboard(clipboardText(other));
+        tap(PASTE);
+        expect(other);
     }
 
     private void testSuggestions() {
