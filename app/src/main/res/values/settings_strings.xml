@@ -86,6 +86,13 @@
     <string name="settings_prominent_symbols_hint">Чуть крупнее и ближе по контрасту к основным буквам.</string>
     <string name="settings_key_vibration">Виброотклик при нажатии клавиш</string>
     <string name="settings_key_vibration_hint">Один импульс при касании, даже если удерживать клавишу. Если выключено, остаётся обычный отклик при удержании.</string>
+    <string name="settings_vibration_system">Системный</string>
+    <string name="settings_vibration_mechanical">Механические клавиши</string>
+    <string name="settings_vibration_mechanical_hint">Один короткий щелчок при нажатии. Удержание не добавляет второй щелчок.</string>
+    <string name="settings_vibration_mechanical_note">Режим механических клавиш может работать даже при выключенном отклике на касания в Android.</string>
+    <string name="settings_vibration_manual">Ручной</string>
+    <string name="settings_vibration_system_hint">Отклик выбирает Android. Если вибрации нет, проверьте виброотклик в настройках телефона.</string>
+    <string name="settings_vibration_manual_hint">Выберите длительность от 1 до 100 мс. Отпустите ползунок, чтобы проверить вибрацию.</string>
     <string name="settings_vibration_duration">Длительность вибрации</string>
     <string name="settings_symbol_hold">Время удержания для символов</string>
     <string name="settings_symbol_hold_hint">Только для выбора дополнительных символов. По умолчанию действует задержка Android (%1$d мс).</string>

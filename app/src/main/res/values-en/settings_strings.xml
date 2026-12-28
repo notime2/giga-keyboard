@@ -82,6 +82,13 @@
     <string name="settings_prominent_symbols_hint">Makes them slightly larger and closer in contrast to the main letters.</string>
     <string name="settings_key_vibration">Vibrate on keypress</string>
     <string name="settings_key_vibration_hint">One vibration per touch, even if you hold the key. When off, long presses keep their usual feedback.</string>
+    <string name="settings_vibration_system">System</string>
+    <string name="settings_vibration_mechanical">Mechanical keys</string>
+    <string name="settings_vibration_mechanical_hint">One short click per press, even when you hold a key.</string>
+    <string name="settings_vibration_mechanical_note">Mechanical keys may vibrate even when touch feedback is off in Android.</string>
+    <string name="settings_vibration_manual">Manual</string>
+    <string name="settings_vibration_system_hint">Android controls the feedback. If you feel no vibration, check touch feedback in your phone settings.</string>
+    <string name="settings_vibration_manual_hint">Choose a duration from 1 to 100 ms. Release the slider to try it.</string>
     <string name="settings_vibration_duration">Vibration duration</string>
     <string name="settings_symbol_hold">Custom symbol delay</string>
     <string name="settings_symbol_hold_hint">Only affects how long you hold a key to see extra symbols. Defaults to the Android delay (%1$d ms).</string>

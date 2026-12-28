@@ -35,6 +35,10 @@ public final class ImeFlowTest extends Instrumentation {
     private static final String[] CLIP_SETTINGS = {"История буфера обмена", "Clipboard history"};
     private static final String[] CLIP_OPEN = {"Буфер обмена", "Clipboard"};
     private static final String[] KEY_VIBRATION = {"Виброотклик при нажатии клавиш", "Vibrate on keypress"};
+    private static final String[] SYSTEM_VIBRATION = {"Системный", "System"};
+    private static final String[] MANUAL_VIBRATION = {"Ручной", "Manual"};
+    private static final String[] MECHANICAL_VIBRATION = {"Механические клавиши", "Mechanical keys"};
+    private static final String[] VIBRATION_DURATION = {"Длительность вибрации", "Vibration duration"};
     private boolean clipboardSuite;
     private UiAutomation ui;
     private FixtureActivity app;
@@ -87,14 +91,8 @@ public final class ImeFlowTest extends Instrumentation {
                 finish(-1,out); return;
             }
             if(keyVibration) {
-                try {
-                    setSetupSwitch(true,KEY_VIBRATION);
-                    checkHoldVibrations(true);
-                } finally {
-                    setSetupSwitch(false,KEY_VIBRATION);
-                }
-                checkHoldVibrations(false);
-                out.putString("stream","\nPASS: one vibration per hold on letters, space, 123 and comma in both modes.\n");
+                testKeyVibration();
+                out.putString("stream","\nPASS: system, mechanical, manual and off, saved duration, single taps and holds on letters, space, 123 and comma.\n");
                 finish(-1,out); return;
             }
             if(keyPress) {
@@ -441,9 +439,67 @@ public final class ImeFlowTest extends Instrumentation {
         return events;
     }
 
-    private void checkHoldVibrations(boolean custom) throws IOException {
+    private void selectVibration(String... mode) {
+        AccessibilityNodeInfo button=setupControl(mode);
+        if(!button.isSelected()) {
+            if(!button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                throw new AssertionError("Could not select "+mode[0]);
+            SystemClock.sleep(250);
+            if(!setupControl(mode).isSelected()) throw new AssertionError("Not selected: "+mode[0]);
+        }
+    }
+
+    private void testKeyVibration() throws IOException {
+        String systemPress="performHapticFeedback(constant=3)";
+        // Check the IME before opening SetupActivity on a new preview installation.
+        if("fresh".equals(acMode)) checkKeyVibrations(systemPress);
+        try {
+            setSetupSwitch(true,KEY_VIBRATION);
+            openSetup();
+            selectVibration(MANUAL_VIBRATION);
+            setDuration(37,1,VIBRATION_DURATION);
+            selectVibration(SYSTEM_VIBRATION);
+            for(AccessibilityWindowInfo w:keyboardWindows())
+                if(walk(w.getRoot(),VIBRATION_DURATION)!=null)
+                    throw new AssertionError("System mode still shows the manual slider");
+            returnToFixture();
+            checkKeyVibrations(systemPress);
+            openSetup();
+            selectVibration(MECHANICAL_VIBRATION);
+            returnToFixture();
+            checkKeyVibrations("usage: PHYSICAL_EMULATION");
+            setSetupSwitch(false,KEY_VIBRATION);
+            checkKeyVibrations(null);
+            setSetupSwitch(true,KEY_VIBRATION);
+            openSetup();
+            if(!setupControl(MECHANICAL_VIBRATION).isSelected()) throw new AssertionError("Lost mechanical mode");
+            selectVibration(MANUAL_VIBRATION);
+            setupControl("37 мс","37 ms");
+            returnToFixture();
+            checkKeyVibrations("original: Step=37ms");
+        } finally {
+            setSetupSwitch(false,KEY_VIBRATION);
+        }
+    }
+
+    private void expectVibration(List<String> before, String key, String expected) throws IOException {
+        SystemClock.sleep(180);
+        List<String> added=keyboardVibrations();
+        added.removeAll(before);
+        if(expected==null) {
+            if(!added.isEmpty()) throw new AssertionError(key+": expected silence, got "+added);
+        } else if(added.size()!=1 || !added.get(0).contains(expected) || !added.get(0).contains("finished")) {
+            throw new AssertionError(key+": expected one "+expected+", got "+added);
+        }
+    }
+
+    private void checkKeyVibrations(String press) throws IOException {
         resetAndFocus(app.privateText);
         if("EN".contentEquals(findNode("EN","RU").getText())) tap("EN");
+        List<String> beforeTap=keyboardVibrations();
+        touchKey("е");
+        expectVibration(beforeTap,"tap",press);
+        expect("е");
         for(String label:new String[]{"е","Пробел","123",","}) {
             Rect key=find(label);
             List<String> before=keyboardVibrations();
@@ -452,12 +508,7 @@ public final class ImeFlowTest extends Instrumentation {
             SystemClock.sleep(650);
             // Cancel after the hold fires so the comma does not open settings.
             inject(down,MotionEvent.ACTION_CANCEL,key.exactCenterX(),key.exactCenterY());
-            SystemClock.sleep(180);
-            List<String> added=keyboardVibrations();
-            added.removeAll(before);
-            String expected=custom ? "original: Step=" : "performHapticFeedback(constant=0)";
-            if(added.size()!=1 || !added.get(0).contains(expected))
-                throw new AssertionError(label+": expected one "+(custom?"custom":"system")+" pulse, got "+added);
+            expectVibration(before,label,press!=null ? press : "performHapticFeedback(constant=0)");
         }
     }
 
@@ -475,11 +526,11 @@ public final class ImeFlowTest extends Instrumentation {
         setupControl(millis+" мс",millis+" ms");
     }
 
-    // Dedicated emulator with both options off and the standard Android long-press timeout.
+    // Dedicated emulator with the standard Android long-press timeout.
     private void testKeyPress() {
-        String[] duration={"Длительность вибрации","Vibration duration"};
         String[] hold={"Время удержания для символов","Custom symbol delay"};
         String[] delay={"Задержка появления символов","Symbol delay"};
+        setSetupSwitch(false,KEY_VIBRATION);
         openSetup();
         if(setupControl(KEY_VIBRATION).isChecked() || setupControl(hold).isChecked())
             throw new AssertionError("Expected both keypress options to be off");
@@ -487,8 +538,9 @@ public final class ImeFlowTest extends Instrumentation {
         try {
             setSetupSwitch(true,KEY_VIBRATION);
             openSetup();
-            setDuration(36,1,duration);
-            setDuration(37,1,duration);
+            selectVibration(MANUAL_VIBRATION);
+            setDuration(36,1,VIBRATION_DURATION);
+            setDuration(37,1,VIBRATION_DURATION);
             if(setupControl(hold).isChecked()) throw new AssertionError("Vibration changed the hold setting");
             returnToFixture();
             resetAndFocus(app.privateText);

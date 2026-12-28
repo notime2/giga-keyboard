@@ -28,6 +28,8 @@ final class SwipePrefs {
     private static final String LEGACY_KEYBOARD_HEIGHT = "keyboard_height";
     private static final String KEYBOARD_HEIGHT_DP = "keyboard_height_dp";
     static final String THEME_MODE = "theme_mode";
+    static final String MECHANICAL_KEY_VIBRATION = "key_vibration_mechanical";
+    static final String SYSTEM_KEY_VIBRATION = "key_vibration_system";
     static final int MIN_KEY_HEIGHT_DP = 35, NORMAL_KEY_HEIGHT_DP = 43, MAX_KEY_HEIGHT_DP = 51;
     static final PressDuration KEY_VIBRATION = new PressDuration("key_vibration", 1, 100, 1, 10);
     static final PressDuration SYMBOL_HOLD = new PressDuration("symbol_hold", 100, 1000, 10, 300);
@@ -58,6 +60,25 @@ final class SwipePrefs {
     }
 
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences(STORE,0); }
+    // Either the IME or the settings screen can be the first entry point after installation.
+    static void initKeyVibration(Context c) {
+        if (!c.getResources().getBoolean(R.bool.default_system_key_vibration)) return;
+        SharedPreferences options = prefs(c);
+        if (options.contains(KEY_VIBRATION.enabledKey) || options.contains(KEY_VIBRATION.millisKey)
+                || options.contains(SYSTEM_KEY_VIBRATION) || options.contains(MECHANICAL_KEY_VIBRATION)) return;
+        options.edit().putBoolean(KEY_VIBRATION.enabledKey, true).putBoolean(SYSTEM_KEY_VIBRATION, true).apply();
+    }
+    static KeyVibration.Mode vibrationMode(Context c) {
+        SharedPreferences options = prefs(c);
+        if (KeyVibration.supportsMechanicalMode() && options.getBoolean(MECHANICAL_KEY_VIBRATION, false))
+            return KeyVibration.Mode.MECHANICAL;
+        return options.getBoolean(SYSTEM_KEY_VIBRATION, false) ? KeyVibration.Mode.SYSTEM : KeyVibration.Mode.MANUAL;
+    }
+    static void vibrationMode(Context c, KeyVibration.Mode mode) {
+        // Keep the system setting as a fallback for builds without mechanical feedback.
+        prefs(c).edit().putBoolean(SYSTEM_KEY_VIBRATION, mode != KeyVibration.Mode.MANUAL)
+            .putBoolean(MECHANICAL_KEY_VIBRATION, mode == KeyVibration.Mode.MECHANICAL).apply();
+    }
     static boolean enabled(Context c) { return prefs(c).getBoolean(SWIPE,true); }
     static void enabled(Context c, boolean value) { prefs(c).edit().putBoolean(SWIPE,value).apply(); }
     static boolean spaceSwipeLanguage(Context c) { return prefs(c).getBoolean(SPACE_SWIPE_LANGUAGE, true); }
