@@ -3,11 +3,13 @@ package com.dot.gigaime;
 /** Semantic color tokens for light, dark (Giga Indigo), and AMOLED themes. Pure Java, JVM-tested. */
 final class ThemePalette {
     static final int SYSTEM = 0, LIGHT = 1, DARK = 2, AMOLED = 3;
+    static final int MIC_HIGHLIGHT = 0xFFF96600, MIC_HIGHLIGHT_INK = 0xFF121624;
 
     final boolean dark;
     final int kbBg, kbStrip, kbKeyPrimary, kbKeySecondary;
     final int kbChipRegular, kbChipMain, kbAbortBg;
     final int kbAccent, kbOnAccent, kbInk, kbHint, kbHintProminent, kbMicDisabled;
+    final int kbMicSoft, kbMicSoftInk;
     final int kbRipple, kbSwipeTrail, kbVoiceRec, kbVoiceDec;
     final int kbPopupBg, kbPopupStroke;
     final int ledIdleFill, ledIdleStroke, ledLitFill, ledLitStroke;
@@ -45,6 +47,9 @@ final class ThemePalette {
         this.kbHint = kbHint;
         this.kbHintProminent = kbHintProminent;
         this.kbMicDisabled = kbMicDisabled;
+        // Blend with the current keys so the softer color also dims on dark backgrounds.
+        kbMicSoft = lerpRgb(kbKeyPrimary, MIC_HIGHLIGHT, .4f);
+        kbMicSoftInk = lerpRgb(kbMicSoft, kbInk, dark ? .84f : .75f);
         this.kbRipple = kbRipple;
         this.kbSwipeTrail = kbSwipeTrail;
         this.kbVoiceRec = kbVoiceRec;

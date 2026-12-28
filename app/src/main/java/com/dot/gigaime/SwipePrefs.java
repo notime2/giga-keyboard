@@ -8,6 +8,9 @@ import android.content.res.Configuration;
 
 final class SwipePrefs {
     private static final String STORE = "keyboard_options";
+    private static final String MIC_LEFT = "mic_left";
+    private static final String MIC_HIGHLIGHT = "mic_highlight";
+    private static final String MIC_SOFT = "mic_soft";
     private static final String SWIPE = "glide_typing";
     private static final String SPACE_SWIPE_LANGUAGE = "space_swipe_language";
     static final String NEXT_WORD_SUGGESTIONS = "next_word_suggestions";
@@ -79,6 +82,12 @@ final class SwipePrefs {
         prefs(c).edit().putBoolean(SYSTEM_KEY_VIBRATION, mode != KeyVibration.Mode.MANUAL)
             .putBoolean(MECHANICAL_KEY_VIBRATION, mode == KeyVibration.Mode.MECHANICAL).apply();
     }
+    static boolean micLeft(Context c) { return prefs(c).getBoolean(MIC_LEFT, false); }
+    static void micLeft(Context c, boolean value) { prefs(c).edit().putBoolean(MIC_LEFT, value).apply(); }
+    static boolean micHighlight(Context c) { return prefs(c).getBoolean(MIC_HIGHLIGHT, false); }
+    static void micHighlight(Context c, boolean value) { prefs(c).edit().putBoolean(MIC_HIGHLIGHT, value).apply(); }
+    static boolean micSoft(Context c) { return prefs(c).getBoolean(MIC_SOFT, false); }
+    static void micSoft(Context c, boolean value) { prefs(c).edit().putBoolean(MIC_SOFT, value).apply(); }
     static boolean enabled(Context c) { return prefs(c).getBoolean(SWIPE,true); }
     static void enabled(Context c, boolean value) { prefs(c).edit().putBoolean(SWIPE,value).apply(); }
     static boolean spaceSwipeLanguage(Context c) { return prefs(c).getBoolean(SPACE_SWIPE_LANGUAGE, true); }

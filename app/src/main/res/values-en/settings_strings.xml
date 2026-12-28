@@ -10,6 +10,11 @@
     <string name="settings_ime_open">Open keyboard settings</string>
     <string name="settings_ime_pick">Choose keyboard</string>
 
+    <string name="settings_mic_key">Microphone key</string>
+    <string name="settings_mic_left">Left of the space bar</string>
+    <string name="settings_mic_highlight">Orange background</string>
+    <string name="settings_mic_soft">Softer color</string>
+
     <string name="settings_swipe">Swipe typing and practice</string>
     <string name="settings_swipe_enable">Swipe typing</string>
     <string name="settings_space_swipe_language">Swipe on the space bar to switch languages</string>
@@ -117,7 +122,7 @@
 
     <string name="settings_guide">Gestures and privacy</string>
     <string name="settings_guide_voice">Dictation</string>
-    <string name="settings_guide_voice_body">Tap the microphone to the right of the space bar, speak, then tap it again. Or hold the microphone while speaking. You can record for up to %1$d seconds at a time. Tap ✕ above the keys to cancel. Dictated text is never sent automatically.</string>
+    <string name="settings_guide_voice_body">Tap the microphone next to the space bar, speak, then tap it again. Or hold the microphone while speaking. You can record for up to %1$d seconds at a time. Tap ✕ above the keys to cancel. Dictated text is never sent automatically.</string>
     <string name="settings_guide_letters">Letters and capitalization</string>
     <string name="settings_guide_letters_body">Tap RU/EN or swipe left or right on the space bar to switch languages. Hold the space bar, then slide to move the cursor. Hold е to type ё. Double-tap Space to insert a period. Double-tap Shift to turn Caps Lock on or off. Swipe left from ⌫ to delete a word. You can turn off the language and word deletion gestures separately. Hold ⌫ to delete characters or words, depending on your settings. Hold the comma key to open settings.</string>
     <string name="settings_guide_symbols">Symbols</string>

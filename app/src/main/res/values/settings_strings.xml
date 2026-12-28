@@ -10,6 +10,11 @@
     <string name="settings_ime_open">Открыть настройки клавиатур</string>
     <string name="settings_ime_pick">Выбрать клавиатуру</string>
 
+    <string name="settings_mic_key">Кнопка микрофона</string>
+    <string name="settings_mic_left">Слева от пробела</string>
+    <string name="settings_mic_highlight">Оранжевый фон</string>
+    <string name="settings_mic_soft">Менее яркая кнопка</string>
+
     <string name="settings_swipe">Свайп и проверка</string>
     <string name="settings_swipe_enable">Набор свайпом</string>
     <string name="settings_space_swipe_language">Смена языка свайпом по пробелу</string>
@@ -121,7 +126,7 @@
 
     <string name="settings_guide">Жесты и приватность</string>
     <string name="settings_guide_voice">Диктовка</string>
-    <string name="settings_guide_voice_body">Нажмите микрофон справа от пробела, говорите и нажмите его снова — или держите микрофон, пока говорите. За раз до %1$d секунд. Кнопка «✕» в панели прерывает диктовку. Текст не отправляется сам.</string>
+    <string name="settings_guide_voice_body">Нажмите микрофон рядом с пробелом, произнесите фразу и нажмите ещё раз. Или удерживайте микрофон, пока говорите. За раз до %1$d секунд. Кнопка ✕ в панели прерывает диктовку. Текст не отправляется сам.</string>
     <string name="settings_guide_letters">Буквы и регистр</string>
     <string name="settings_guide_letters_body">Для смены языка нажмите RU/EN или быстро проведите по пробелу влево или вправо. Чтобы переместить курсор, удержите пробел и сдвиньте палец. Удержание е вводит ё. Двойной пробел ставит точку. Двойной Shift включает и выключает Caps Lock. Свайп влево от ⌫ удаляет слово. Смену языка и удаление слова свайпом можно отключить по отдельности. Удержание ⌫ удаляет символы или слова по настройке. Удержание запятой открывает настройки.</string>
     <string name="settings_guide_symbols">Символы</string>

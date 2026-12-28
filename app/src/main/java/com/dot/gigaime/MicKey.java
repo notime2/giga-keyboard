@@ -2,6 +2,7 @@ package com.dot.gigaime;
 
 import android.animation.ValueAnimator;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
 import android.graphics.Paint;
@@ -20,15 +21,25 @@ final class MicKey extends FrameLayout {
     private final View lamp;
     private final GradientDrawable lens=new GradientDrawable();
     private final MicIcon icon=new MicIcon();
-    private ThemePalette theme;
+    private final ThemePalette theme;
+    private final boolean highlight;
+    private final int ink;
     private ValueAnimator animation;
     private float lit;
     private int state;
 
     private int px(float dp) { return Math.round(dp*getResources().getDisplayMetrics().density); }
-    MicKey(Context context, ThemePalette theme) {
+    MicKey(Context context, ThemePalette theme, boolean highlight, boolean soft) {
         super(context);
         this.theme=theme;
+        this.highlight=highlight;
+        if (highlight) {
+            int fill = soft ? theme.kbMicSoft : ThemePalette.MIC_HIGHLIGHT;
+            ink = soft ? theme.kbMicSoftInk : ThemePalette.MIC_HIGHLIGHT_INK;
+            setBackgroundTintList(new ColorStateList(
+                new int[][]{{android.R.attr.state_enabled}, {}},
+                new int[]{fill, theme.kbKeyPrimary}));
+        } else ink = theme.kbInk;
         iconView=new ImageView(context); iconView.setImageDrawable(icon);
         iconView.setScaleType(ImageView.ScaleType.FIT_XY);
         iconView.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -38,12 +49,16 @@ final class MicKey extends FrameLayout {
         lamp.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         LayoutParams p=new LayoutParams(px(8),px(8),Gravity.RIGHT|Gravity.BOTTOM);
         p.rightMargin=px(5); p.bottomMargin=px(5);
-        addView(lamp,p); renderLamp(0);
+        addView(lamp,p);
     }
     void setState(int next) {
         boolean changed=(state!=0)!=(next!=0);
         state=next; icon.invalidateSelf();
-        if(!changed) return;
+        if(!changed) {
+            // The editor can disable the key while the lamp stays idle.
+            renderLamp(lit);
+            return;
+        }
         if(animation!=null) animation.cancel();
         float end=next!=0 ? 1 : 0;
         if(!ValueAnimator.areAnimatorsEnabled() || !isLaidOut()) {
@@ -57,7 +72,9 @@ final class MicKey extends FrameLayout {
     private void renderLamp(float t) {
         lit=t;
         lens.setColor(ThemePalette.lerpRgb(theme.ledIdleFill,theme.ledLitFill,t));
-        lens.setStroke(Math.max(1,px(.75f)), t>.35f ? theme.ledLitStroke : theme.ledIdleStroke);
+        int stroke = t>.35f ? theme.ledLitStroke : theme.ledIdleStroke;
+        if (highlight && isEnabled()) stroke = ThemePalette.MIC_HIGHLIGHT_INK;
+        lens.setStroke(Math.max(1,px(.75f)), stroke);
         lamp.invalidate();
     }
     @Override protected void onDetachedFromWindow() {
@@ -72,7 +89,7 @@ final class MicKey extends FrameLayout {
             int stack=canvas.save();
             canvas.translate(bounds.exactCenterX(),bounds.exactCenterY());
             canvas.scale(bounds.width()/23f,bounds.height()/23f);
-            paint.setColor(isEnabled()?theme.kbInk:theme.kbMicDisabled);
+            paint.setColor(isEnabled() ? ink : theme.kbMicDisabled);
             paint.setStyle(Paint.Style.FILL);
             if(state==VoiceIndicator.RECORDING) {
                 canvas.drawRoundRect(-6,-6,6,6,2,2,paint);
