@@ -2331,9 +2331,16 @@ public final class GigaKeyboard extends InputMethodService {
         stripQueued=true;
         candidateBar.post(stripRefresh);
     }
+    private boolean clipboardField(EditorInfo editor) {
+        // Address bars often disable word suggestions. Private browsing still blocks the clipboard.
+        return canOffer(editor) || (canTypeSmart(editor)
+            && (editor.inputType & InputType.TYPE_MASK_VARIATION) == InputType.TYPE_TEXT_VARIATION_URI
+            && (editor.imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) == 0);
+    }
+
     private void configureClipboard(EditorInfo editor) {
         // A non-editable window can have TYPE_NULL while the user is copying in another app.
-        boolean restricted = editor != null && !canOffer(editor)
+        boolean restricted = editor != null && !clipboardField(editor)
             && (editor.inputType != InputType.TYPE_NULL
                 || (editor.imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0);
         clipboard.configure(SwipePrefs.clipboardSince(this), restricted);
@@ -2353,7 +2360,7 @@ public final class GigaKeyboard extends InputMethodService {
 
     private boolean clipboardAllowed(InputConnection target, EditorInfo editor) {
         return clipboard.available() && stripVisible() && active == null && !decoding && pendingSwipe == 0
-            && heldConnection == null && canOffer(editor) && strip != Strip.PENDING && undo == null
+            && heldConnection == null && clipboardField(editor) && strip != Strip.PENDING && undo == null
             && target != null && target == getCurrentInputConnection() && editor == getCurrentInputEditorInfo();
     }
 
@@ -2429,21 +2436,22 @@ public final class GigaKeyboard extends InputMethodService {
         if(stripVisible() && active==null && !decoding && heldConnection==null) {
             EditorInfo editor=getCurrentInputEditorInfo();
             maybeShowPending(editor);
-            showClipboardButton(clipboardAllowed(getCurrentInputConnection(), editor));
-            if(strip!=Strip.PRIORITY && strip!=Strip.PENDING && pendingSwipe==0 && canOffer(editor)) {
-                InputConnection target=getCurrentInputConnection();
-                if(target!=null) {
-                    renderFallbacks(target,editor);
-                    return;
-                }
+            InputConnection target=getCurrentInputConnection();
+            boolean canPaste=clipboardAllowed(target,editor);
+            showClipboardButton(canPaste);
+            boolean offerWords=canOffer(editor);
+            if(strip!=Strip.PRIORITY && strip!=Strip.PENDING && pendingSwipe==0 && target!=null
+                    && (offerWords || canPaste)) {
+                renderFallbacks(target,editor,offerWords);
+                return;
             }
         } else showClipboardButton(false);
         if(strip==Strip.FALLBACK) clearStrip();
     }
-    private void renderFallbacks(InputConnection target,EditorInfo editor) {
+    private void renderFallbacks(InputConnection target,EditorInfo editor,boolean offerWords) {
         if(clipboardPresent==null) clipboardPresent=clipboard.available() && clipboard.capture();
         boolean paste=clipboardPresent;
-        Prediction prediction=predictionAt(target);
+        Prediction prediction=offerWords ? predictionAt(target) : null;
         String[] words=prediction==null ? null : prediction.words;
         String[] previous=shownPrediction==null ? null : shownPrediction.words;
         int casing=shiftLatch.locked() ? 2 : shift ? 1 : 0;
@@ -2594,7 +2602,7 @@ public final class GigaKeyboard extends InputMethodService {
         return target.commitText(text, 1);
     }
     private void pasteClipboard(InputConnection target,EditorInfo editor) {
-        if(clipboardPanel != null || !pasteShown || !fallbackStillCurrent(target,editor)) return;
+        if(clipboardPanel != null || !pasteShown || strip!=Strip.FALLBACK || !clipboardAllowed(target,editor)) return;
         if(clipboard.paste(text -> insertClipboard(target,text))) {
             clipboardPresent=false;
             refreshCaps();

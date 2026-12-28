@@ -8,7 +8,7 @@ import android.view.inputmethod.EditorInfo;
 import android.widget.LinearLayout;
 
 public final class FixtureActivity extends Activity {
-    EditText normal, privateText, password;
+    EditText normal, privateText, password, url, privateUrl;
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         LinearLayout root = new LinearLayout(this);
@@ -26,6 +26,16 @@ public final class FixtureActivity extends Activity {
         password.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         password.setHint("Password editor");
         root.addView(password);
+        url = new EditText(this);
+        url.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI
+            | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        url.setHint("Address bar");
+        root.addView(url);
+        privateUrl = new EditText(this);
+        privateUrl.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        privateUrl.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        privateUrl.setHint("Incognito address bar");
+        root.addView(privateUrl);
         setContentView(root);
     }
 }

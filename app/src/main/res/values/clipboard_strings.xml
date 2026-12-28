@@ -1,7 +1,7 @@
 <resources>
     <string name="clip_title">Буфер обмена</string>
     <string name="clip_enable">История буфера обмена</string>
-    <string name="clip_hint">Клавиатура показывает кнопку \"Вставить\" и хранит на устройстве до 20 недавних фрагментов текста. В полях паролей и приватных полях буфер отключён. Закреплённые фрагменты остаются до удаления.</string>
+    <string name="clip_hint">Кнопка \"Вставить\" добавляет текст или ссылку. На устройстве хранится до 20 недавних фрагментов. В паролях и приватных полях буфер отключён. Закреплённые фрагменты остаются до удаления.</string>
     <string name="clip_retention">Срок хранения истории</string>
     <string-array name="clip_hours">
         <item>1 час</item>
@@ -24,7 +24,7 @@
     <string name="clip_select">Выбрать</string>
     <string name="clip_paste_count">Вставить (%1$d)</string>
     <string name="clip_empty">История пока пуста</string>
-    <string name="clip_empty_hint">Скопируйте текст, чтобы он появился здесь.</string>
+    <string name="clip_empty_hint">Скопируйте текст или ссылку.</string>
     <string name="clip_no_pins">Нет закреплённых</string>
     <string name="clip_pin_hint">Удержите фрагмент и нажмите \"Закрепить\".</string>
     <string name="clip_back">К клавиатуре</string>

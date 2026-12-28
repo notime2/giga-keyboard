@@ -5,6 +5,7 @@ import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import android.os.PersistableBundle;
 import android.text.TextUtils;
 import java.util.Collection;
@@ -63,51 +64,83 @@ final class ClipboardOffer {
         listener = null;
     }
 
-    private static String text(ClipData clip) { return clip.getItemAt(0).getText().toString(); }
+    private static final class Copy {
+        final String text;
+        final long timestamp;
+
+        Copy(String text, long timestamp) {
+            this.text = text;
+            this.timestamp = timestamp;
+        }
+    }
 
     // Also called when a field opens, in case the IME process was not running at copy time.
     boolean capture() {
-        ClipData clip = read();
+        Copy clip = read();
         if (clip == null) return false;
-        long time = clip.getDescription().getTimestamp();
-        store.capture(text(clip), time);
-        return time != pastedTimestamp;
+        store.capture(clip.text, clip.timestamp);
+        return clip.timestamp != pastedTimestamp;
     }
 
     boolean paste(Predicate<String> insert) {
-        ClipData clip = read();
-        if (clip == null || clip.getDescription().getTimestamp() == pastedTimestamp
-                || !insert.test(text(clip))) return false;
-        markPasted(clip);
+        Copy clip = read();
+        if (clip == null || clip.timestamp == pastedTimestamp || !insert.test(clip.text)) return false;
+        markPasted(clip.timestamp);
         return true;
     }
 
     void pastedFromHistory(Collection<String> items) {
-        ClipData clip = read();
-        if (clip != null && items.contains(text(clip))) markPasted(clip);
+        Copy clip = read();
+        if (clip != null && items.contains(clip.text)) markPasted(clip.timestamp);
     }
 
-    private void markPasted(ClipData clip) {
-        pastedTimestamp = clip.getDescription().getTimestamp();
+    private void markPasted(long timestamp) {
+        pastedTimestamp = timestamp;
         state.edit().putLong("pasted_timestamp", pastedTimestamp).apply();
     }
 
-    private ClipData read() {
+    private Copy read() {
         if (!available() || clipboard == null) return null;
         try {
             if (!allowsText(clipboard.getPrimaryClipDescription())) return null;
             ClipData clip = clipboard.getPrimaryClip();
             if (clip == null || clip.getItemCount() == 0 || !allowsText(clip.getDescription())) return null;
-            return TextUtils.isEmpty(clip.getItemAt(0).getText()) ? null : clip;
+            String text = clipText(clip);
+            return text == null ? null : new Copy(text, clip.getDescription().getTimestamp());
         } catch (SecurityException unavailable) {
             return null;
         }
     }
 
+    private static String clipText(ClipData clip) {
+        ClipData.Item item = clip.getItemAt(0);
+        CharSequence text = item.getText();
+        if (!TextUtils.isEmpty(text) && hasTextType(clip.getDescription())) return text.toString();
+
+        // Read the address itself. coerceToText could open a content provider or serialize an Intent.
+        Uri uri = item.getUri();
+        if (uri == null) {
+            if (TextUtils.isEmpty(text)) return null;
+            uri = Uri.parse(text.toString().trim());
+        }
+        String scheme = uri.getScheme();
+        if (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme)) return null;
+        if (TextUtils.isEmpty(uri.getHost())) return null;
+        String address = uri.toString();
+        // A URI list can also contain file or content entries. Never paste the whole list as one URL.
+        if (address.indexOf('\n') >= 0 || address.indexOf('\r') >= 0) return null;
+        return address;
+    }
+
+    private static boolean hasTextType(ClipDescription description) {
+        return description.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN)
+            || description.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML);
+    }
+
     private boolean allowsText(ClipDescription description) {
         if (description == null || description.getTimestamp() <= Math.max(since, blockedThrough)
-                || (!description.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN)
-                && !description.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML))) return false;
+                || (!hasTextType(description) && !description.hasMimeType(ClipDescription.MIMETYPE_TEXT_URILIST)))
+            return false;
         PersistableBundle extras = description.getExtras();
         // This constant inlines the same key used with SDKs older than 33.
         return extras == null || !extras.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE);
