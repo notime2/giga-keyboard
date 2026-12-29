@@ -15,7 +15,9 @@ final class HeldKeys {
         boolean startHold();
         boolean validHold();
         long repeatDelete(int index);
-        void swipeDelete();
+        int startDeleteSwipe();
+        boolean previewDelete(int count);
+        void endDeleteSwipe(boolean commit);
         void moveCursor(int dir);
         void showQuickSymbols();
         void hideQuickSymbols(String choice);
@@ -37,6 +39,8 @@ final class HeldKeys {
     private SpaceMode spaceMode=SpaceMode.NONE;
     private DeleteMode deleteMode=DeleteMode.NONE;
     private boolean deleteSwipeEnabled;
+    private int deleteLimit, deleteCount;
+    private float deleteStep;
     private int pointer, repeats;
     private float x,y,downX,downY,lastStep;
     private final int[] location = new int[2];
@@ -168,11 +172,31 @@ final class HeldKeys {
             originalKey.setPressed(false);
         }
         if(deleteMode==DeleteMode.SWIPE) {
-            if(type==MotionEvent.ACTION_UP) {
-                if(x<originalBounds.left && left>=swipeDistance && left>=2*Math.abs(y-downY))
-                    action.swipeDelete();
-                finish(null,null);
+            boolean horizontal=left>=2*Math.abs(y-downY);
+            if(deleteLimit==0 && horizontal && left>slop) {
+                deleteLimit=action.startDeleteSwipe();
+                if(deleteLimit==0) {
+                    finish(null,null);
+                    return;
+                }
+                deleteStep=board.getWidth()/(DeleteRule.MAX_STEPS+1f);
+                board.showDeleteRuler(originalBounds,deleteStep,deleteLimit);
             }
+            if(deleteLimit>0) {
+                float distance=horizontal ? left : 0;
+                int next=x>=originalBounds.left ? 0 : Math.min(deleteLimit,
+                    DeleteRule.swipeCount(distance,swipeDistance,deleteStep,deleteCount));
+                if(next!=deleteCount) {
+                    if(!action.previewDelete(next)) {
+                        finish(null,null);
+                        return;
+                    }
+                    deleteCount=next;
+                    if(type!=MotionEvent.ACTION_UP) board.vibrateOnPress();
+                }
+                board.moveDeleteRuler(distance);
+            }
+            if(type==MotionEvent.ACTION_UP) finish(null,null,deleteCount>0);
         } else if(!inside(originalBounds,x,y,slop)) {
             finish(null,null);
         } else if(type==MotionEvent.ACTION_UP) {
@@ -208,6 +232,10 @@ final class HeldKeys {
     }
 
     private void finish(String choice,View click) {
+        finish(choice,click,false);
+    }
+
+    private void finish(String choice,View click,boolean commitDelete) {
         board.removeCallbacks(timer);
         if(spaceMode!=SpaceMode.NONE) board.hideCursorHint();
         SwipeStatus.trace("held end: expanded="+expanded+" chosen="+(choice!=null)+" tap="+(click!=null));
@@ -218,6 +246,11 @@ final class HeldKeys {
         spaceMode=SpaceMode.NONE;
         if(original!=null) original.setPressed(false);
         highlight(null);
+        if(deleteLimit>0) {
+            deleteLimit=deleteCount=0;
+            board.hideDeleteRuler();
+            action.endDeleteSwipe(commitDelete);
+        }
         if(wasExpanded) action.hideQuickSymbols(choice);
         else if(click!=null && action.validHold()) click.performClick();
         action.endHold();

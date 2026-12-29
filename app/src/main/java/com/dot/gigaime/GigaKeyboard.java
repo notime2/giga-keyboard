@@ -175,6 +175,7 @@ public final class GigaKeyboard extends InputMethodService {
     private long lastSpaceTime, pendingSwipe;
     private InputConnection lastSpaceTarget, autoSpaceTarget, heldConnection;
     private EditorInfo heldEditor;
+    private DeleteSwipe deletion;
     private boolean quickSymbols;
     private int cursor = -1, expectedSpaceCursor = -1, expectedAutoSpaceCursor = -1;
     private String message = "";
@@ -589,16 +590,35 @@ public final class GigaKeyboard extends InputMethodService {
             }
             @Override public void onOpenSettings() { openSettings(); }
         }, new HeldKeys.Action() {
+            private long decodingSwipe;
+
             @Override public boolean startHold() {
                 heldConnection=getCurrentInputConnection(); heldEditor=getCurrentInputEditorInfo();
                 return validHold();
             }
             @Override public boolean validHold() { return heldEditorStillActive(); }
             @Override public long repeatDelete(int index) { return repeatDeleteImpl(index); }
-            @Override public void swipeDelete() {
-                // If the last glide is still decoding, cancel it and leave the preceding word intact.
-                if (pendingSwipe != 0) invalidatePendingEdit();
-                else deleteWord();
+            @Override public int startDeleteSwipe() {
+                if (!canDictate(heldEditor)) return 0;
+                decodingSwipe = pendingSwipe;
+                if (decodingSwipe != 0) return 1;
+                deletion = DeleteSwipe.start(heldConnection);
+                return deletion.limit();
+            }
+            @Override public boolean previewDelete(int count) {
+                return deletion == null || deletion.preview(heldConnection, count);
+            }
+            @Override public void endDeleteSwipe(boolean commit) {
+                if (heldConnection != getCurrentInputConnection() || heldEditor != getCurrentInputEditorInfo()) return;
+                if (!commit || !validHold()) {
+                    if (deletion != null) deletion.cancel(heldConnection);
+                } else if (decodingSwipe != 0) {
+                    // A word that was still decoding must not cost us its predecessor.
+                    if (pendingSwipe == decodingSwipe) invalidatePendingEdit();
+                } else if (deletion != null && deletion.canDelete(heldConnection)) {
+                    int units = deletion.unselectedUnits();
+                    deleteRange(heldConnection, units == 0, units);
+                }
             }
             @Override public void moveCursor(int dir) {
                 clearAutocorrectTransient(true);
@@ -608,7 +628,9 @@ public final class GigaKeyboard extends InputMethodService {
             }
             @Override public void showQuickSymbols() { openQuickSymbols(); }
             @Override public void hideQuickSymbols(String choice) { closeQuickSymbols(choice); }
-            @Override public void endHold() { heldConnection=null; heldEditor=null; requestStripRefresh(); }
+            @Override public void endHold() {
+                deletion=null; heldConnection=null; heldEditor=null; requestStripRefresh();
+            }
         });
         root.addView(letters);
         drawKeys(); renderStatus();
@@ -2866,6 +2888,10 @@ public final class GigaKeyboard extends InputMethodService {
             if (before == null || before.length() == 0) return false;
             units = DeleteRule.wordUnits(before);
         }
+        return deleteRange(c, selected, units);
+    }
+
+    private boolean deleteRange(InputConnection c, boolean selected, int units) {
         clearAutocorrectTransient(true);
         edited();
         boolean deleted;
@@ -3045,6 +3071,8 @@ public final class GigaKeyboard extends InputMethodService {
     @Override public void onUpdateSelection(int oldStart, int oldEnd, int newStart, int newEnd,
                                             int candidatesStart, int candidatesEnd) {
         super.onUpdateSelection(oldStart, oldEnd, newStart, newEnd, candidatesStart, candidatesEnd);
+        // A temporary highlight must not discard the user's corrections or undo on cancellation.
+        if (deletion != null && deletion.isPreview(newStart, newEnd) && heldEditorStillActive()) return;
         cursor = newStart == newEnd ? newStart : -1;
         learning.selection(cursor);
         if (adaptiveTouchEnabled || adaptiveSwipeEnabled) updateAdaptiveSelection(oldStart,oldEnd,newStart,newEnd);

@@ -271,6 +271,27 @@ public final class TypingSmoke {
         require(DeleteRule.wordUnits("") == 0, "empty input");
         require(DeleteRule.wordUnits("текст") == 5, "plain word");
         require(DeleteRule.wordUnits("  ") == 2, "only whitespace");
+        require(Arrays.equals(DeleteRule.swipeStops("See you Friday after work", false),
+            new int[]{0,4,10,17,21,25}), "stop at the beginning of a short phrase");
+        require(Arrays.equals(DeleteRule.swipeStops("0 1 2 3 4 5 6 7 8", false),
+            new int[]{0,1,3,5,7,9,11,13,15}), "at most eight words from the original cursor");
+        require(Arrays.equals(DeleteRule.swipeStops("что-то,  да ", false),
+            new int[]{0,3,6,12}), "punctuation is a step, spaces stay with the word on the left");
+        require(Arrays.equals(DeleteRule.swipeStops("word don’t\nты", true),
+            new int[]{0,2,8}), "never delete across the truncated edge of a snapshot");
+        require(Arrays.equals(DeleteRule.swipeStops("", false), new int[]{0}), "empty editor");
+        require(DeleteRule.swipeCount(30,32,80,0)==0 && DeleteRule.swipeCount(32,32,80,0)==1,
+            "preserve short swipe threshold");
+        require(DeleteRule.swipeCount(240,32,80,0)==3 && DeleteRule.swipeCount(160,32,80,3)==2,
+            "jump several steps, then bring one back");
+        require(DeleteRule.swipeCount(120,32,80,1)==1 && DeleteRule.swipeCount(120,32,80,2)==2,
+            "jitter at a divider must not toggle the selection");
+        for (int i=1;i<=8;i++) {
+            require(DeleteRule.swipeCount(i*40,32,40,0)==i && DeleteRule.swipeCount(i*40,32,40,8)==i,
+                "reach each divider in either direction on a 360dp keyboard");
+        }
+        require(DeleteRule.swipeCount(60,32,40,0)==1 && DeleteRule.swipeCount(0,32,40,8)==0
+            && DeleteRule.swipeCount(380,32,40,0)==8, "one short swipe, full reversal and eight-word cap");
         MicGesture g = new MicGesture();
         require(g.down(0, MicGesture.State.IDLE) == MicGesture.Act.START, "PTT starts on down");
         require(g.up(200) == MicGesture.Act.NONE, "short press is a hands-free tap");
