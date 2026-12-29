@@ -78,8 +78,8 @@
     <string name="settings_adaptive_touch_reset_done">Touch adaptation reset.</string>
     <string name="settings_delete_words">Hold ⌫: delete characters, then words</string>
     <string name="settings_delete_words_hint">When off, holding ⌫ deletes one character at a time.</string>
-    <string name="settings_swipe_delete_word">Swipe to delete a word</string>
-    <string name="settings_swipe_delete_word_hint">Swipe left from ⌫ and lift your finger to delete one word. Slide back to ⌫ to cancel.</string>
+    <string name="settings_swipe_delete_word">Swipe to delete words</string>
+    <string name="settings_swipe_delete_word_hint">Slide left from ⌫ to select up to 8 words. Slide right to select fewer. Lift to delete or slide back to ⌫ to cancel.</string>
     <string name="settings_number_row">Number row above letters</string>
     <string name="settings_letter_symbols">Hold letters for symbols</string>
     <string name="settings_letter_symbols_hint">Look for the symbol in the corner of each key. Hold the letter, then lift your finger or slide to another symbol.</string>

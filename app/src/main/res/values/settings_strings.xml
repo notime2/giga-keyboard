@@ -82,8 +82,8 @@
     <string name="settings_adaptive_touch_reset_done">Адаптация касаний сброшена.</string>
     <string name="settings_delete_words">Удерживать ⌫: сначала символы, потом слова</string>
     <string name="settings_delete_words_hint">Если выключено, удержание ⌫ удаляет по одному символу.</string>
-    <string name="settings_swipe_delete_word">Удаление слова свайпом</string>
-    <string name="settings_swipe_delete_word_hint">Проведите от ⌫ влево и отпустите палец. Для отмены верните палец на ⌫.</string>
+    <string name="settings_swipe_delete_word">Удаление слов свайпом</string>
+    <string name="settings_swipe_delete_word_hint">Проведите от ⌫ влево, чтобы выделить до 8 слов. Ведите вправо, чтобы уменьшить выделение. Отпустите палец для удаления или вернитесь на ⌫ для отмены.</string>
     <string name="settings_number_row">Ряд цифр над буквами</string>
     <string name="settings_letter_symbols">Символы на буквах (удержание)</string>
     <string name="settings_letter_symbols_hint">Подсказка в углу клавиши. Удержите букву и отпустите или проведите к нужному знаку.</string>

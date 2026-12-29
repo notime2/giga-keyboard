@@ -41,7 +41,7 @@ public final class ImeFlowTest extends Instrumentation {
     private static final String[] MECHANICAL_VIBRATION = {"Механические клавиши", "Mechanical keys"};
     private static final String[] VIBRATION_DURATION = {"Длительность вибрации", "Vibration duration"};
     private static final String MIC_IDLE = "Начать диктовку. Удерживайте, чтобы говорить, пока держите";
-    private boolean clipboardSuite, micKey;
+    private boolean clipboardSuite, micKey, deleteSlide;
     private UiAutomation ui;
     private FixtureActivity app;
     private boolean holds, symbols, choices, comma, suggestions, autocorrect, learning;
@@ -51,6 +51,7 @@ public final class ImeFlowTest extends Instrumentation {
     private EditText field;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args); holds=args!=null && "holds".equals(args.getString("suite"));
+        deleteSlide=args!=null && "delete-slide".equals(args.getString("suite"));
         symbols=args!=null && "symbols".equals(args.getString("suite"));
         choices=args!=null && "choices".equals(args.getString("suite"));
         comma=args!=null && "comma".equals(args.getString("suite"));
@@ -125,6 +126,11 @@ public final class ImeFlowTest extends Instrumentation {
                 focus(app.privateText);
                 testSymbolPages();
                 out.putString("stream","\nPASS: ABC/АБВ on both symbol pages and return to EN/RU letters, corner hints, tap, hold, slide, cancel and accessibility selection.\n");
+                finish(-1,out); return;
+            }
+            if(deleteSlide) {
+                testDeleteSlide();
+                out.putString("stream","\nPASS: eight-word delete selection, reverse drag, release, cancellation, stale cursor/text, symbols and emoji.\n");
                 finish(-1,out); return;
             }
             if(holds) {
@@ -589,7 +595,7 @@ public final class ImeFlowTest extends Instrumentation {
     }
 
     private void testDeleteSwipeSetting() {
-        String[] labels={"Удаление слова свайпом","Swipe to delete a word"};
+        String[] labels={"Удаление слов свайпом","Swipe to delete words"};
         String seed="раз два три";
         try {
             setSetupSwitch(false,labels);
@@ -656,7 +662,7 @@ public final class ImeFlowTest extends Instrumentation {
         inject(down,MotionEvent.ACTION_UP,left,y);
         expectQuiet("second finger cancels delete swipe",seed);
 
-        dragKey("Удалить",-160,4,0,MotionEvent.ACTION_UP);
+        dragKey("Удалить",-60,4,0,MotionEvent.ACTION_UP);
         expect("раз два ");
         runOnMainSync(()->field.setSelection(4,7));
         swipeDelete(); expect("раз  ");
@@ -675,6 +681,127 @@ public final class ImeFlowTest extends Instrumentation {
             setText(seed);
             swipeDelete(); expectQuiet("protected editor",seed);
         }
+    }
+
+    private void expectRange(String text,int start,int end) {
+        int[] range=new int[2];
+        long deadline=SystemClock.uptimeMillis()+1200;
+        do {
+            if(!text.equals(readText(field))) throw new AssertionError("Delete preview changed the text");
+            runOnMainSync(()->{
+                range[0]=field.getSelectionStart();
+                range[1]=field.getSelectionEnd();
+            });
+            if(Math.min(range[0],range[1])==start && Math.max(range[0],range[1])==end) return;
+            SystemClock.sleep(24);
+        } while(SystemClock.uptimeMillis()<deadline);
+        throw new AssertionError("Expected range "+start+".."+end+", got "+range[0]+".."+range[1]);
+    }
+
+    private void slideTo(long down,float from,float to,float y) {
+        // Give Android real samples to interpolate, including the stationary finger.
+        // A single large MOVE immediately after DOWN can be extrapolated past a divider.
+        for(int i=1;i<=7;i++) {
+            SystemClock.sleep(18);
+            inject(down,MotionEvent.ACTION_MOVE,from+(to-from)*Math.min(i,6)/6f,y);
+        }
+    }
+
+    private void testDeleteSlide() throws IOException {
+        resetAndFocus(app.normal);
+        if("RU".contentEquals(findNode("RU","EN").getText())) tap("RU");
+        String phrase="See you Friday after work";
+        setText(phrase);
+        Rect key=find("Удалить"), letter=findLetterKey("m");
+        float x=key.exactCenterX(), y=key.exactCenterY();
+        float step=app.getResources().getDisplayMetrics().widthPixels/9f;
+        long down=SystemClock.uptimeMillis();
+        inject(down,MotionEvent.ACTION_DOWN,x,y);
+        slideTo(down,x,x-step,y);
+        expectRange(phrase,phrase.indexOf("work"),phrase.length());
+        SystemClock.sleep(300);
+        for(int i=1;i<=12;i++) {
+            inject(down,MotionEvent.ACTION_MOVE,x-step*(1+i/6f),y);
+            SystemClock.sleep(25);
+        }
+        SystemClock.sleep(400);
+        expectRange(phrase,phrase.indexOf("Friday"),phrase.length());
+        saveScreenshot("delete-three.png");
+        slideTo(down,x-3*step,x-2*step,y);
+        expectRange(phrase,phrase.indexOf("after"),phrase.length());
+        SystemClock.sleep(250);
+        saveScreenshot("delete-two.png");
+        inject(down,MotionEvent.ACTION_UP,x-2*step,y);
+        expect("See you Friday ");
+        SystemClock.sleep(360);
+        if(!letter.equals(findLetterKey("m"))) throw new AssertionError("Delete animation moved keys");
+        saveScreenshot("delete-released.png");
+        tap("EN");
+
+        String nine="мы бы ещё раз зашли к ним на чай";
+        setText(nine);
+        key=find("Удалить");
+        x=key.exactCenterX(); y=key.exactCenterY();
+        down=SystemClock.uptimeMillis();
+        inject(down,MotionEvent.ACTION_DOWN,x,y);
+        slideTo(down,x,x-8*step,y);
+        expectRange(nine,nine.indexOf("бы"),nine.length());
+        SystemClock.sleep(250);
+        saveScreenshot("delete-eight.png");
+        slideTo(down,x-8*step,x-5*step,y);
+        expectRange(nine,nine.indexOf("зашли"),nine.length());
+        slideTo(down,x-5*step,x-8*step,y);
+        expectRange(nine,nine.indexOf("бы"),nine.length());
+        inject(down,MotionEvent.ACTION_UP,x-8*step,y);
+        expect("мы ");
+
+        String seed="раз два три конец";
+        setText(seed);
+        key=find("Удалить");
+        x=key.exactCenterX(); y=key.exactCenterY();
+        for(int pass=0;pass<5;pass++) {
+            runOnMainSync(()->field.setSelection(12));
+            down=SystemClock.uptimeMillis();
+            inject(down,MotionEvent.ACTION_DOWN,x,y);
+            slideTo(down,x,x-2*step,y);
+            expectRange(seed,4,12);
+            if(pass==0) {
+                slideTo(down,x-2*step,x,y);
+                expectRange(seed,12,12);
+                inject(down,MotionEvent.ACTION_UP,x,y);
+                expectQuiet("return to origin",seed);
+            } else if(pass==1) {
+                inject(down,MotionEvent.ACTION_CANCEL,x-2*step,y);
+                expectRange(seed,12,12);
+            } else if(pass==2) {
+                runOnMainSync(()->field.setSelection(0,3));
+                inject(down,MotionEvent.ACTION_UP,x-2*step,y);
+                expectQuiet("external selection",seed);
+                expectRange(seed,0,3);
+            } else if(pass==3) {
+                runOnMainSync(()->{
+                    field.getText().replace(4,7,"XXX");
+                    field.setSelection(4,12);
+                });
+                inject(down,MotionEvent.ACTION_UP,x-2*step,y);
+                expectQuiet("changed preview","раз XXX три конец");
+                setText(seed);
+            } else {
+                inject(down,MotionEvent.ACTION_UP,x-2*step,y);
+                expect("раз конец");
+            }
+        }
+        setText("мы дома 👩‍💻 ");
+        tap("123");
+        key=find("Удалить");
+        x=key.exactCenterX(); y=key.exactCenterY();
+        down=SystemClock.uptimeMillis();
+        inject(down,MotionEvent.ACTION_DOWN,x,y);
+        slideTo(down,x,x-2*step,y);
+        expectRange("мы дома 👩‍💻 ",3,"мы дома 👩‍💻 ".length());
+        inject(down,MotionEvent.ACTION_UP,x-2*step,y);
+        expect("мы ");
+        tap("АБВ");
     }
 
     private void testHolds() {

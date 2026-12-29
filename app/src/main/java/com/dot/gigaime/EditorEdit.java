@@ -8,17 +8,18 @@ import android.view.inputmethod.SurroundingText;
 
 /** Short-lived editor snapshots. Selection notifications may lag behind a batch of edits. */
 final class EditorEdit {
-    private final int start, end;
-    private final String before, after;
+    final int start, end;
+    final String before, selected, after;
 
-    private EditorEdit(int start, int end, String before, String after) {
+    private EditorEdit(int start, int end, String before, String selected, String after) {
         this.start = start;
         this.end = end;
         this.before = before;
+        this.selected = selected;
         this.after = after;
     }
 
-    private static EditorEdit read(InputConnection c, int left, int right) {
+    static EditorEdit read(InputConnection c, int left, int right) {
         if (Build.VERSION.SDK_INT >= 31) {
             SurroundingText s = c.getSurroundingText(left, right, 0);
             if (s != null && s.getOffset() >= 0) {
@@ -32,11 +33,20 @@ final class EditorEdit {
         return snapshot(e.text, e.startOffset, e.selectionStart, e.selectionEnd, left, right);
     }
 
+    // Some editors only implement the older, cursor-relative input methods.
+    static EditorEdit readRelative(InputConnection c, int left) {
+        CharSequence selected = c.getSelectedText(0);
+        CharSequence before = c.getTextBeforeCursor(left, 0);
+        return new EditorEdit(-1, -1, before == null ? "" : before.toString(),
+            selected == null ? "" : selected.toString(), "");
+    }
+
     private static EditorEdit snapshot(CharSequence text, int offset, int anchor, int focus, int left, int right) {
         int lo = Math.min(anchor, focus), hi = Math.max(anchor, focus);
         if (text == null || offset < 0 || lo < 0 || hi > text.length()) return null;
         return new EditorEdit(offset + lo, offset + hi,
             text.subSequence(Math.max(0, lo - left), lo).toString(),
+            lo == hi ? "" : text.subSequence(lo, hi).toString(),
             text.subSequence(hi, Math.min(text.length(), hi + right)).toString());
     }
 

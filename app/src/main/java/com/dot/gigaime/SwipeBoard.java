@@ -122,6 +122,7 @@ final class SwipeBoard extends LinearLayout {
     private CharSequence spaceDescription;
     private String cursorLabel;
     private long cursorShownAt;
+    private DeleteRuler deleteRuler;
     private ThemePalette theme;
 
     SwipeBoard(Context context, ThemePalette theme, Listener listener, HeldKeys.Action heldAction) {
@@ -622,6 +623,10 @@ final class SwipeBoard extends LinearLayout {
 
     @Override public boolean dispatchTouchEvent(MotionEvent e) {
         int action=e.getActionMasked();
+        if(action==MotionEvent.ACTION_DOWN && deleteRuler!=null) {
+            deleteRuler=null;
+            invalidate();
+        }
         if (handleOverlap(e)) return true;
         if (action == MotionEvent.ACTION_DOWN) {
             lastDownX = e.getX() + rawOffsetX(e);
@@ -763,8 +768,27 @@ final class SwipeBoard extends LinearLayout {
 
     @Override protected void onDetachedFromWindow() {
         cancelHeld();
+        deleteRuler=null;
         hasLastTap = false;
         super.onDetachedFromWindow();
+    }
+
+    void showDeleteRuler(Rect screenKey, float step, int limit) {
+        int[] location=new int[2];
+        getLocationOnScreen(location);
+        Rect key=new Rect(screenKey);
+        key.offset(-location[0],-location[1]);
+        deleteRuler=new DeleteRuler(key,density,step,limit,theme.kbBg);
+    }
+
+    void moveDeleteRuler(float distance) {
+        deleteRuler.move(distance);
+        invalidate();
+    }
+
+    void hideDeleteRuler() {
+        if(deleteRuler!=null) deleteRuler.close();
+        invalidate();
     }
 
     void showCursorHint(View key) {
@@ -810,6 +834,10 @@ final class SwipeBoard extends LinearLayout {
 
     @Override protected void dispatchDraw(Canvas canvas) {
         super.dispatchDraw(canvas);
+        if(deleteRuler!=null) {
+            if(deleteRuler.draw(canvas,theme)) postInvalidateOnAnimation();
+            else if(deleteRuler.isClosing()) deleteRuler=null;
+        }
         if(cursorKey!=null) drawCursorHint(canvas);
         if (swiping) canvas.drawPath(path, trail);
         if (!holding || (!holdSettings && holdOpts == null)) return;
