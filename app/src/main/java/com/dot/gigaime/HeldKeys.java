@@ -113,12 +113,13 @@ final class HeldKeys {
         }
     }
 
-    boolean handle(MotionEvent event) {
+    boolean handle(MotionEvent event, View downKey) {
         int type=event.getActionMasked();
         if(type==MotionEvent.ACTION_DOWN) {
             cancel();
             owns=false; x=event.getRawX(); y=event.getRawY();
-            View key=hit(deleteKey,x,y) ? deleteKey : hit(quickKey,x,y) ? quickKey : hit(spaceKey,x,y) ? spaceKey : null;
+            View key = downKey != null && (downKey == deleteKey || downKey == quickKey || downKey == spaceKey)
+                ? downKey : null;
             if(SwipeStatus.debug) SwipeStatus.trace("held down: key="+(key==null ? "none" : key==deleteKey ? "delete" : key==spaceKey ? "space" : "123")+" raw="+x+","+y);
             if(key==null || !action.startHold()) return false;
             pointer=event.getPointerId(0); owns=true;

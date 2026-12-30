@@ -692,6 +692,9 @@ public final class SetupActivity extends Activity {
         prominentSub[0] = text(card, getString(R.string.settings_prominent_symbols_hint), 14, false, theme.muted, 4);
         enabledLook(prominentSymbols[0], symbolsOn);
         prominentSub[0].setAlpha(symbolsOn ? 1f : 0.48f);
+        toggle(card, getString(R.string.settings_key_preview), SwipePrefs.keyPreview(this),
+            (v, checked) -> SwipePrefs.keyPreview(this, checked));
+        text(card, getString(R.string.settings_key_preview_hint), 14, false, theme.muted, 4);
         buildKeyVibration(card);
         buildSymbolHold(card);
         text(card, getString(R.string.settings_theme), 16, true, theme.ink, 12);

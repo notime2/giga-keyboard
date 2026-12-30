@@ -28,6 +28,7 @@ final class SwipePrefs {
     private static final String NUMBER_ROW = "number_row";
     private static final String LETTER_SYMBOLS = "letter_symbols";
     private static final String PROMINENT_LETTER_SYMBOLS = "prominent_letter_symbols";
+    private static final String KEY_PREVIEW = "key_preview";
     private static final String LEGACY_KEYBOARD_HEIGHT = "keyboard_height";
     private static final String KEYBOARD_HEIGHT_DP = "keyboard_height_dp";
     static final String THEME_MODE = "theme_mode";
@@ -157,6 +158,8 @@ final class SwipePrefs {
     static void letterSymbols(Context c, boolean value) { prefs(c).edit().putBoolean(LETTER_SYMBOLS,value).apply(); }
     static boolean prominentLetterSymbols(Context c) { return prefs(c).getBoolean(PROMINENT_LETTER_SYMBOLS,false); }
     static void prominentLetterSymbols(Context c, boolean value) { prefs(c).edit().putBoolean(PROMINENT_LETTER_SYMBOLS,value).apply(); }
+    static boolean keyPreview(Context c) { return prefs(c).getBoolean(KEY_PREVIEW, false); }
+    static void keyPreview(Context c, boolean value) { prefs(c).edit().putBoolean(KEY_PREVIEW, value).apply(); }
     static int keyboardHeightDp(Context c) {
         SharedPreferences options = prefs(c);
         int height = options.getInt(KEYBOARD_HEIGHT_DP, 0);

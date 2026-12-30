@@ -7,13 +7,17 @@ final class ShiftLatch {
     private Boolean oneShot;
 
     void tap(long time, boolean upperNow) {
-        if (lastTap >= 0 && time >= lastTap && time - lastTap <= DOUBLE_TAP_MS) {
-            locked = !locked;
+        if (locked) {
+            locked = false;
+            oneShot = false; // Honor the tap even at the start of a sentence.
+            lastTap = -1;
+        } else if (lastTap >= 0 && time >= lastTap && time - lastTap <= DOUBLE_TAP_MS) {
+            locked = true;
             oneShot = null;
             lastTap = -1;
         } else {
             lastTap = time;
-            if (!locked) oneShot = !upperNow;
+            oneShot = !upperNow;
         }
     }
     boolean locked() { return locked; }

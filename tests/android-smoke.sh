@@ -5,7 +5,7 @@ ADB="$1"; SERIAL="$2"; ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 [[ "$SERIAL" = emulator-* ]] || { echo 'Use a disposable emulator.' >&2; exit 2; }
 TEMP="$(mktemp -d)"; trap 'rm -rf "$TEMP"' EXIT
 ad(){ "$ADB" -s "$SERIAL" "$@"; }
-dump(){ timeout 20 "$ADB" -s "$SERIAL" shell uiautomator dump /sdcard/giga-smoke.xml >/dev/null; ad pull /sdcard/giga-smoke.xml "$TEMP/view.xml" >/dev/null; }
+dump(){ timeout 20 "$ADB" -s "$SERIAL" shell uiautomator dump --windows /sdcard/giga-smoke.xml >/dev/null; ad pull /sdcard/giga-smoke.xml "$TEMP/view.xml" >/dev/null; }
 pos(){ python - "$TEMP/view.xml" "$1" <<'PY'
 import re,sys,xml.etree.ElementTree as ET
 for node in ET.parse(sys.argv[1]).iter('node'):
@@ -58,8 +58,11 @@ echo 'PASS: second symbol page'
 ad exec-out screencap -p > "$ROOT/out/android-symbols-preview.png"
 tap 'Буквы или цифры и символы'
 dump; SHIFT=$(pos 'Shift.')
-ad shell "input tap $SHIFT; input tap $SHIFT"
-dump; pos 'Caps Lock включён'
-ad shell "input tap $SHIFT; input tap $SHIFT"
-dump; pos 'Shift.'
-echo 'PASS: actual double Shift locks and unlocks'
+ad shell "input tap $SHIFT; sleep 0.1; input tap $SHIFT"
+dump; pos 'Caps Lock включён'; G=$(pos 'G')
+ad shell input tap $G
+ad shell input tap $SHIFT
+dump; pos 'Shift.'; G=$(pos 'g')
+ad shell input tap $G
+dump; assert_editor 'Gg'
+echo 'PASS: double Shift locks and single Shift returns to lowercase'

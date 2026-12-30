@@ -238,8 +238,12 @@ public final class TypingSmoke {
         shift.tap(10,false); require(shift.upper(false)&&!shift.locked(),"one-shot Shift");
         shift.tap(130,true); require(shift.locked(),"double Shift locks");
         shift.typed(); require(shift.upper(false),"typing preserves Caps Lock");
-        shift.tap(600,true); require(shift.locked(),"first unlock tap keeps Caps Lock");
-        shift.tap(820,true); require(!shift.locked()&&!shift.upper(false),"double Shift unlocks");
+        shift.tap(600,true);
+        require(!shift.locked()&&!shift.upper(false)&&!shift.upper(true),"single Shift unlocks to lowercase even with auto caps");
+        shift.tap(720,false); require(!shift.locked()&&shift.upper(false),"unlock does not count toward another double tap");
+        shift.tap(820,true); require(shift.locked(),"a new double Shift locks again");
+        shift.tap(920,true); require(!shift.locked()&&!shift.upper(true),"can unlock immediately after locking");
+        shift.typed(); require(shift.upper(true)&&!shift.upper(false),"auto caps resumes after typing");
         shift.tap(1300,false);
         shift.typed();
         shift.tap(1400,false);
@@ -329,6 +333,7 @@ public final class TypingSmoke {
             "no hints when off or missing");
         System.out.println("Letter symbol table passed");
         checkThemePalette();
+        checkKeyLift();
         checkNextWords(Path.of(args[0], "next-words.bin"), Path.of(args[1]));
         if (args.length >= 3 && Files.isDirectory(Path.of(args[2]))) {
             checkTypingAutocorrect(Path.of(args[2]), Path.of(args[0]));
@@ -369,6 +374,37 @@ public final class TypingSmoke {
         return Math.max((argb >> 16) & 0xFF, Math.max((argb >> 8) & 0xFF, argb & 0xFF));
     }
 
+    private static void checkKeyLift() {
+        KeyLiftMotion motion=new KeyLiftMotion();
+        motion.press(100,true);
+        float start=motion.offsetDp(100);
+        require(start>0 && motion.opacity(100)==1, "letter visible at touch-down");
+        require(motion.offsetDp(140)<start*.4f && motion.offsetDp(140)>0,
+            "lift slows down as it reaches the top");
+        require(motion.offsetDp(179)>0 && motion.needsFrame(179), "lift is still active at 79 ms");
+        require(motion.offsetDp(180)==0 && !motion.needsFrame(180), "settles without bouncing in 80 ms");
+        motion.release(300);
+        require(motion.offsetDp(300)==0 && motion.opacity(300)==1, "release starts without a jump");
+        require(motion.offsetDp(330)>0 && motion.offsetDp(330)<motion.offsetDp(360)*.4f,
+            "return accelerates downwards");
+        require(motion.opacity(315)>.75f && motion.opacity(345)<.25f, "nonlinear fade");
+        require(motion.opacity(360)==0 && !motion.needsFrame(360), "gone after 60 ms");
+        motion.press(400,true);
+        float early=motion.offsetDp(412);
+        motion.release(412);
+        require(motion.offsetDp(412)==early && motion.offsetDp(418)<early, "early release keeps upward momentum");
+        require(motion.opacity(472)==0, "a tap never waits for the lift to finish");
+        motion.press(500,true);
+        motion.release(520);
+        motion.press(535,true);
+        require(motion.opacity(580)==1 && motion.needsFrame(580), "new tap replaces a fading key");
+        motion.press(700,false);
+        motion.release(702);
+        require(motion.offsetDp(700)==0 && motion.offsetDp(732)==0 && motion.opacity(732)==1
+            && motion.opacity(762)==0, "disabled animations keep a short static preview");
+        System.out.println("Key lift: easing, quick taps, replacement and reduced motion passed");
+    }
+
     private static void checkThemePalette() {
         require(ThemePalette.normalizeMode(-1) == ThemePalette.SYSTEM && ThemePalette.normalizeMode(99) == ThemePalette.SYSTEM,
             "invalid theme modes fall back to SYSTEM");
@@ -404,6 +440,9 @@ public final class TypingSmoke {
             double cHint = wcagContrast(p.kbHint, p.kbKeyPrimary);
             double cProm = wcagContrast(p.kbHintProminent, p.kbKeyPrimary);
             double cInk = wcagContrast(p.kbInk, p.kbKeyPrimary);
+            require(wcagContrast(p.kbInk, p.kbPreviewBg) >= 4.5
+                    && wcagContrast(p.kbPreviewBg, p.kbKeyPrimary) >= 1.3,
+                "key preview is distinct from the keys underneath and keeps its character legible");
             require(cProm > cHint && cProm < cInk && cProm >= 7.0 && (cInk - cProm) < (cProm - cHint),
                 "prominent hints sit cleanly closer to main key ink than default hints");
             double brightKey = wcagContrast(ThemePalette.MIC_HIGHLIGHT, p.kbKeyPrimary);
