@@ -1,5 +1,6 @@
 <resources>
     <item type="id" name="voice_demo" />
+    <item type="id" name="key_preview_label" />
     <item type="id" name="hold_option_2" />
     <item type="id" name="hold_option_3" />
     <item type="id" name="hold_option_4" />

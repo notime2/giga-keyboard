@@ -46,7 +46,7 @@ public final class ImeFlowTest extends Instrumentation {
     private FixtureActivity app;
     private boolean holds, symbols, choices, comma, suggestions, autocorrect, learning;
     private boolean overlap, spaceLanguage, filters, dictationEdits, personalization, keyPress, keyVibration;
-    private boolean nextWordsOff, completions, swipeOnly, phrases;
+    private boolean nextWordsOff, completions, swipeOnly, phrases, keyPreview, keyGaps;
     private String acMode;
     private EditText field;
     @Override public void onCreate(Bundle args) {
@@ -64,8 +64,10 @@ public final class ImeFlowTest extends Instrumentation {
         completions=args!=null && "completions".equals(args.getString("suite"));
         personalization=args!=null && "personalization".equals(args.getString("suite"));
         overlap=args!=null && "overlap".equals(args.getString("suite"));
+        keyGaps=args!=null && "key-gaps".equals(args.getString("suite"));
         spaceLanguage=args!=null && "space-language".equals(args.getString("suite"));
         keyPress=args!=null && "key-press".equals(args.getString("suite"));
+        keyPreview=args!=null && "key-preview".equals(args.getString("suite"));
         keyVibration=args!=null && "key-vibration".equals(args.getString("suite"));
         micKey=args!=null && "mic-key".equals(args.getString("suite"));
         filters=args!=null && "filters".equals(args.getString("suite"));
@@ -104,6 +106,11 @@ public final class ImeFlowTest extends Instrumentation {
                 out.putString("stream","\nPASS: system, mechanical, manual and off, saved duration, single taps and holds on letters, space, 123 and comma.\n");
                 finish(-1,out); return;
             }
+            if(keyPreview) {
+                testKeyPreview();
+                out.putString("stream","\nPASS: key previews, tap, cancel, edge keys, RU/EN, symbols, protected fields and toggle.\n");
+                finish(-1,out); return;
+            }
             if(keyPress) {
                 testKeyPress();
                 out.putString("stream","\nPASS: independent keypress settings, saved durations, character popups and system delay.\n");
@@ -112,6 +119,11 @@ public final class ImeFlowTest extends Instrumentation {
             if(spaceLanguage) {
                 testSpaceLanguage();
                 out.putString("stream","\nPASS: space swipes, cursor hint before and during drag, cancellation, taps and settings switch.\n");
+                finish(-1,out); return;
+            }
+            if(keyGaps) {
+                testKeyGaps();
+                out.putString("stream","\nPASS: horizontal and vertical gaps, RU/EN, overlapping taps, cancel, hold, space, delete and symbols.\n");
                 finish(-1,out); return;
             }
             if(overlap || filters) {
@@ -277,6 +289,60 @@ public final class ImeFlowTest extends Instrumentation {
         pointers(down,MotionEvent.ACTION_POINTER_UP | (firstUp << MotionEvent.ACTION_POINTER_INDEX_SHIFT),keys,0,1);
         SystemClock.sleep(42);
         pointers(down,MotionEvent.ACTION_UP,keys,1-firstUp);
+    }
+
+    private static Rect point(int x, int y) { return new Rect(x,y,x,y); }
+
+    private void testKeyGaps() {
+        resetAndFocus(app.privateText);
+        if ("EN".contentEquals(findNode("RU","EN").getText())) tap("EN");
+        Rect e=findLetterKey("е"), n=findLetterKey("н"), p=findLetterKey("п");
+        int dx=n.left-e.right, dy=p.top-e.bottom;
+        if (dx<2 || dy<2) throw new AssertionError("Expected visible gaps between keys");
+        Rect left=point(e.right+dx/4,e.centerY()), right=point(n.left-dx/4,n.centerY());
+        gesture(new Rect[]{left},40);
+        gesture(new Rect[]{right},40);
+        expect("ен");
+        clear();
+
+        int x=(Math.max(e.left,p.left)+Math.min(e.right,p.right))/2;
+        gesture(new Rect[]{point(x,e.bottom+dy/4)},40);
+        gesture(new Rect[]{point(x,p.top-dy/4)},40);
+        expect("еп");
+        // Above the middle of п, between the bottom corners of е and н.
+        gesture(new Rect[]{point((e.right+n.left)/2,(e.bottom+p.top)/2)},40);
+        expect("епп");
+        clear();
+        gesture(new Rect[]{point((e.right+n.left)/2,e.centerY())},40);
+        expect("е");
+        overlap(left,right,1);
+        expect("еен");
+        long down=SystemClock.uptimeMillis();
+        inject(down,MotionEvent.ACTION_DOWN,left.centerX(),left.centerY());
+        inject(down,MotionEvent.ACTION_CANCEL,left.centerX(),left.centerY());
+        expectQuiet("cancelled gap tap","еен");
+        clear();
+        gesture(new Rect[]{left},Math.max(1100,ViewConfiguration.getLongPressTimeout()+200));
+        expect("ё");
+
+        Rect space=find("Пробел"), delete=find("Удалить");
+        gesture(new Rect[]{point(space.left-dx/4,space.centerY())},40);
+        expect("ё ");
+        gesture(new Rect[]{point(delete.left-dx/4,delete.centerY())},40);
+        expect("ё");
+        clear();
+        Rect numbers=find("123");
+        gesture(new Rect[]{point(numbers.right+dx/4,numbers.centerY())},40);
+        find("АБВ");
+        Rect one=find("1");
+        gesture(new Rect[]{point(one.right+dx/4,one.centerY())},40);
+        expect("1");
+        tap("АБВ");
+        tap("RU");
+        Rect r=findLetterKey("r");
+        gesture(new Rect[]{point(r.left-dx/4,r.centerY())},40);
+        expect("1r");
+        tap("EN");
     }
 
     private void testOverlap() {
@@ -538,6 +604,83 @@ public final class ImeFlowTest extends Instrumentation {
             SystemClock.sleep(200);
         }
         setupControl(millis+" мс",millis+" ms");
+    }
+
+    // Sample the row above the key, outside Android's normal press ripple.
+    private void checkKeyPreview(Rect key, boolean visible, int endAction) {
+        SystemClock.sleep(250);
+        float x=key.exactCenterX(), y=key.exactCenterY();
+        android.graphics.Bitmap idle=ui.takeScreenshot();
+        long down=SystemClock.uptimeMillis();
+        inject(down,MotionEvent.ACTION_DOWN,x,y);
+        SystemClock.sleep(105);
+        android.graphics.Bitmap pressed=ui.takeScreenshot();
+        inject(down,endAction,x,y);
+        SystemClock.sleep(180);
+        android.graphics.Bitmap released=ui.takeScreenshot();
+        try {
+            int changed=0, remaining=0, total=0;
+            for(int j=key.top-key.height()/2;j<key.top-key.height()/6;j+=3)
+                for(int i=key.left+key.width()/5;i<key.right-key.width()/5;i+=3) {
+                    if(idle.getPixel(i,j)!=pressed.getPixel(i,j)) changed++;
+                    if(idle.getPixel(i,j)!=released.getPixel(i,j)) remaining++;
+                    total++;
+                }
+            if((changed>total/2)!=visible || remaining>total/3)
+                throw new AssertionError("Expected preview="+visible+", changed="+changed+", remaining="+remaining+" of "+total);
+            if(visible) {
+                // The raised letter replaces the one at the base. A second, dimmed glyph
+                // would break the horizontal uniformity of the gradient here.
+                for(int j=key.centerY()-key.height()/8;j<key.centerY()+key.height()/5;j+=2) {
+                    int min=255,max=0;
+                    for(int i=key.left+key.width()/5;i<key.right-key.width()/5;i+=2) {
+                        int value=android.graphics.Color.green(pressed.getPixel(i,j));
+                        min=Math.min(min,value);
+                        max=Math.max(max,value);
+                    }
+                    if(max-min>25) throw new AssertionError("The original character is still visible under the raised key");
+                }
+            }
+        } finally {
+            idle.recycle(); pressed.recycle(); released.recycle();
+        }
+    }
+
+    // Dedicated emulator with previews off and corner symbols enabled.
+    private void testKeyPreview() {
+        String[] setting={"Увеличение клавиш при нажатии","Key preview on press"};
+        String[] symbols={"Символы на буквах (удержание)","Hold letters for symbols"};
+        resetAndFocus(app.normal);
+        if("EN".contentEquals(findNode("EN","RU").getText())) tap("EN");
+        checkKeyPreview(findLetterKey("ъ"),false,MotionEvent.ACTION_CANCEL);
+        try {
+            // A screenshot on a slow emulator can take longer than the symbol hold delay.
+            setSetupSwitch(false,symbols);
+            setSetupSwitch(true,setting);
+            resetAndFocus(app.normal);
+            checkKeyPreview(findLetterKey("й"),true,MotionEvent.ACTION_CANCEL);
+            expect("");
+            touchWord("п");
+            checkKeyPreview(findLetterKey("р"),true,MotionEvent.ACTION_UP);
+            expect("Пр");
+            tap("RU");
+            checkKeyPreview(findLetterKey("g"),true,MotionEvent.ACTION_UP);
+            expect("Прg");
+            tap("123");
+            checkKeyPreview(find("2"),true,MotionEvent.ACTION_CANCEL);
+            tap("ABC");
+            tap("EN");
+            for(EditText editor:new EditText[]{app.privateText,app.password}) {
+                resetAndFocus(editor);
+                checkKeyPreview(findLetterKey("р"),false,MotionEvent.ACTION_CANCEL);
+                expect("");
+            }
+        } finally {
+            setSetupSwitch(false,setting);
+            setSetupSwitch(true,symbols);
+        }
+        resetAndFocus(app.normal);
+        checkKeyPreview(findLetterKey("ъ"),false,MotionEvent.ACTION_CANCEL);
     }
 
     // Dedicated emulator with the standard Android long-press timeout.

@@ -146,9 +146,11 @@ public final class GigaKeyboard extends InputMethodService {
         }
     }
     private SwipeBoard letters;
+    private ColorStateList previewKeyColors;
     // Only enabled keys receive touch callbacks. SwipeBoard handles space, delete, 123 and overlapping taps.
     private final View.OnTouchListener keyFeedback = (v, event) -> {
         if (event.getActionMasked() == MotionEvent.ACTION_DOWN) letters.vibrateOnPress();
+        if (previewKeyColors != null) letters.previewTouch(v, event);
         return false;
     };
     private MicKey mic;
@@ -518,11 +520,20 @@ public final class GigaKeyboard extends InputMethodService {
             tv.setGravity(Gravity.CENTER); tv.setSingleLine();
         }
         b.setClickable(true); b.setFocusable(true);
-        if (row != candidateBar && !(b instanceof MicKey)) b.setOnTouchListener(keyFeedback);
+        boolean feedback = row != candidateBar && !(b instanceof MicKey);
+        if (feedback) b.setOnTouchListener(keyFeedback);
         if (description != null) b.setContentDescription(description);
         GradientDrawable shape = new GradientDrawable();
-        shape.setColor(background); shape.setCornerRadius(dp(8));
-        b.setBackground(new RippleDrawable(ColorStateList.valueOf(theme.kbRipple), shape, null));
+        shape.setCornerRadius(dp(8));
+        if (feedback && previewKeyColors != null && title.length() == 1 && !"⌫".equals(title)) {
+            // A second Android ripple would outlast the lift during fast typing.
+            b.setTag(R.id.key_preview_label, title);
+            shape.setColor(previewKeyColors);
+            b.setBackground(shape);
+        } else {
+            shape.setColor(background);
+            b.setBackground(new RippleDrawable(ColorStateList.valueOf(theme.kbRipple), shape, null));
+        }
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(height), weight);
         int margin = dp(KEY_MARGIN);
         lp.setMargins(margin, margin, margin, margin);
@@ -640,6 +651,9 @@ public final class GigaKeyboard extends InputMethodService {
     private void drawKeys() {
         if (letters == null) return;
         letters.resetLetters(); letters.removeAllViews();
+        previewKeyColors = SwipePrefs.keyPreview(this) && canPreviewKey(getCurrentInputEditorInfo())
+            ? new ColorStateList(new int[][]{{android.R.attr.state_pressed}, {}},
+                new int[]{theme.kbPreviewBg, theme.kbKeyPrimary}) : null;
         float offset = SwipePrefs.keyboardHeightDp(this) - KEY_HEIGHT;
         if (offset > 0) {
             int available = getResources().getConfiguration().screenHeightDp;
@@ -679,7 +693,7 @@ public final class GigaKeyboard extends InputMethodService {
             LinearLayout r = row(); letters.addView(r);
             int shiftState = shiftLatch.locked() ? KeyIcons.SHIFT_LOCKED : shift ? KeyIcons.SHIFT_ON : KeyIcons.SHIFT_OFF;
             key(KeyIcons.shiftKey(this, shiftState, shift ? theme.kbOnAccent : theme.kbInk), r, "",
-                shiftLatch.locked() ? "Caps Lock включён. Дважды нажмите для выключения" : "Shift. Дважды нажмите для Caps Lock",
+                shiftLatch.locked() ? "Caps Lock включён. Нажмите один раз для выключения" : "Shift. Дважды нажмите для Caps Lock",
                 1.3f, keyH, shift ? theme.kbAccent : theme.kbKeySecondary, shift ? theme.kbOnAccent : theme.kbInk, 18, this::tapShift);
             addChars(r, russian ? "ячсмитьбю" : "zxcvbnm", 1, 2);
             letters.holdDelete(button(r, "⌫", "Удалить", 1.3f, keyH, theme.kbKeySecondary, theme.kbInk, 18, this::backspace));
@@ -2933,6 +2947,15 @@ public final class GigaKeyboard extends InputMethodService {
         return canTypeSmart(e)
             && (ownDemo(e) || (e.imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) == 0);
     }
+    private boolean canPreviewKey(EditorInfo e) {
+        if (e == null || (!ownDemo(e) && (e.imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0))
+            return false;
+        int type = e.inputType & InputType.TYPE_MASK_CLASS;
+        if (type == InputType.TYPE_CLASS_TEXT) return canTypeSmart(e);
+        if (type == InputType.TYPE_CLASS_NUMBER)
+            return (e.inputType & InputType.TYPE_MASK_VARIATION) != InputType.TYPE_NUMBER_VARIATION_PASSWORD;
+        return type == InputType.TYPE_CLASS_PHONE || type == InputType.TYPE_CLASS_DATETIME;
+    }
     private void renderStatus() {
         if (mic == null || indicator == null) return;
         boolean allowed = canDictate(getCurrentInputEditorInfo());
@@ -2950,6 +2973,7 @@ public final class GigaKeyboard extends InputMethodService {
         indicator.show(state);
         candidateBar.setVisibility(state==0?View.VISIBLE:View.INVISIBLE);
         if (abortDictation != null) abortDictation.setVisibility(state==0?View.GONE:View.VISIBLE);
+        if (letters != null) letters.reservePreviewRight(state == 0 ? 0 : dp(CHIP_HEIGHT+4));
         Window window = getWindow() == null ? null : getWindow().getWindow();
         if (window != null) {
             if (state != 0) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);

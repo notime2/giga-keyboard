@@ -107,7 +107,7 @@ final class SwipeBoard extends LinearLayout {
     private long lastSpaceTapAt;
     private View holdKey, settingsKey, spaceKey;
     private String[] holdOpts;
-    private int holdSel = -1;
+    private int holdSel = -1, holdDefault;
     private boolean holding, holdSettings;
     private MotionEvent downEvent;
     private final RectF popup = new RectF();
@@ -116,6 +116,8 @@ final class SwipeBoard extends LinearLayout {
     private final Paint popupFill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint popupText = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint popupIcon = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final KeyLift preview;
+    private int reservedRight;
     private final Paint cursorText = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF cursorBadge = new RectF();
     private View cursorKey;
@@ -133,6 +135,7 @@ final class SwipeBoard extends LinearLayout {
         syncPressSettings();
         setOrientation(VERTICAL);
         density = getResources().getDisplayMetrics().density;
+        preview = new KeyLift(getResources());
         slopPx = ViewConfiguration.get(context).getScaledTouchSlop();
         motion = new GlideMotion(Math.max(slopPx, 8 * density));
         popupText.setTextAlign(Paint.Align.CENTER);
@@ -152,6 +155,7 @@ final class SwipeBoard extends LinearLayout {
     }
     void vibrateOnPress() { keyPulse.run(); }
     void setTheme(ThemePalette next) {
+        hidePreview();
         this.theme = next;
         trail.setColor(next.kbSwipeTrail);
         invalidate();
@@ -176,6 +180,7 @@ final class SwipeBoard extends LinearLayout {
     void holdSettings(View key) { settingsKey = key; }
     void quickSymbol(View key,String symbol) { held.symbolKey(key,symbol); }
     void cancelHeld() {
+        hidePreview();
         overlapping.clear();
         spaceTouchActive = false;
         hasLastSpaceTap = false;
@@ -376,13 +381,51 @@ final class SwipeBoard extends LinearLayout {
         int[] board=new int[2]; getLocationOnScreen(board);
         return e.getRawY()-e.getY(0)-board[1];
     }
-    private boolean hitSpace(MotionEvent e) {
-        if (spaceKey == null || !spaceKey.isShown() || !spaceKey.isEnabled() || spaceKey.getWidth() <= 0)
-            return false;
-        int[] loc = new int[2];
-        spaceKey.getLocationOnScreen(loc);
-        float rx = e.getRawX(), ry = e.getRawY();
-        return rx >= loc[0] && ry >= loc[1] && rx < loc[0] + spaceKey.getWidth() && ry < loc[1] + spaceKey.getHeight();
+    // Measure to the edges so a wide key such as Space gets its share of the gap.
+    // A tie goes to the first key in layout order.
+    private View pressTarget(float x, float y) {
+        if (x < 0 || y < 0 || x >= getWidth() || y >= getHeight()) return null;
+        View nearest = null;
+        float best = Float.POSITIVE_INFINITY;
+        for (int i = 0; i < getChildCount(); i++) {
+            LinearLayout row = (LinearLayout) getChildAt(i);
+            if (row.getVisibility() != VISIBLE) continue;
+            float rx = x - row.getLeft(), ry = y - row.getTop();
+            for (int j = 0; j < row.getChildCount(); j++) {
+                View key = row.getChildAt(j);
+                if (key.getVisibility() != VISIBLE || key.getWidth() == 0 || key.getHeight() == 0) continue;
+                if (rx >= key.getLeft() && rx < key.getRight() && ry >= key.getTop() && ry < key.getBottom())
+                    return key.isEnabled() ? key : null;
+                if (!key.isEnabled()) continue;
+                float dx = Math.max(0, Math.max(key.getLeft() - rx, rx - key.getRight()));
+                float dy = Math.max(0, Math.max(key.getTop() - ry, ry - key.getBottom()));
+                float distance = dx * dx + dy * dy;
+                if (distance < best) {
+                    nearest = key;
+                    best = distance;
+                }
+            }
+        }
+        return nearest;
+    }
+
+    private char letterFor(View key) {
+        for (Map.Entry<Character, View> entry : letters.entrySet())
+            if (entry.getValue() == key) return entry.getKey();
+        return 0;
+    }
+
+    private boolean dispatchKeyDown(MotionEvent e, View key) {
+        if (key == null) return super.dispatchTouchEvent(e);
+        Rect r = bounds(key);
+        if (r.contains((int)e.getX(), (int)e.getY())) return super.dispatchTouchEvent(e);
+        // Only Android's initial child lookup needs a point inside the key. Keep real
+        // coordinates for swipe traces, tap correction and all subsequent events.
+        MotionEvent down = MotionEvent.obtain(e);
+        down.setLocation(Math.max(r.left, Math.min(lastDownX, r.right - 1)),
+                         Math.max(r.top, Math.min(lastDownY, r.bottom - 1)));
+        try { return super.dispatchTouchEvent(down); }
+        finally { down.recycle(); }
     }
     private void recordTap(MotionEvent e, int index) {
         if ((e.getFlags() & MotionEvent.FLAG_CANCELED) != 0 || index < 0 || index >= e.getPointerCount()) {
@@ -405,7 +448,7 @@ final class SwipeBoard extends LinearLayout {
             hasLastTap = true;
         }
     }
-    private char keyAt(float x,float y) {
+    private char swipeLetterAt(float x,float y) {
         float nearest=Float.POSITIVE_INFINITY;
         char match=0;
         int gap=Math.max(1,Math.round(2.8f*density));
@@ -420,11 +463,11 @@ final class SwipeBoard extends LinearLayout {
         }
         return match;
     }
-    private void begin(MotionEvent e) {
+    private void begin(MotionEvent e, View target) {
         cancelTrace(); captured = false;
         pointer = e.getPointerId(0);
-        lastX=e.getX()+rawOffsetX(e); lastY=e.getY()+rawOffsetY(e);
-        char key = keyAt(lastX, lastY);
+        lastX=lastDownX; lastY=lastDownY;
+        char key = letterFor(target);
         motion.down(lastX,lastY,key,enabled && getWidth()>0);
         if (key != 0) listener.onLetterDown(key);
         SwipeStatus.trace("down: board enabled="+enabled+" armed="+motion.armed()+" letters="+letters.size()+" width="+getWidth());
@@ -443,7 +486,7 @@ final class SwipeBoard extends LinearLayout {
             int time = elapsedMs >= 0 && elapsedMs <= 8000 ? (int) elapsedMs : -1;
             points.add(new SwipeDecoder.Point(x,y,time)); path.lineTo(x,y); lastX=x; lastY=y;
         }
-        return motion.update(x,y,keyAt(x,y));
+        return motion.update(x,y,swipeLetterAt(x,y));
     }
     private boolean sample(MotionEvent e,int index) {
         boolean crossed=false;
@@ -458,24 +501,53 @@ final class SwipeBoard extends LinearLayout {
         cancel.setAction(MotionEvent.ACTION_CANCEL);
         try { super.dispatchTouchEvent(cancel); } finally { cancel.recycle(); }
     }
-    private void armHold(MotionEvent e) {
-        float px=e.getX()+rawOffsetX(e), py=e.getY()+rawOffsetY(e);
-        for(Map.Entry<View,String[]> entry:holdKeys.entrySet()) {
-            Rect r=bounds(entry.getKey());
-            if(r.isEmpty() || !r.contains((int)px,(int)py)) continue;
-            holdKey=entry.getKey(); holdOpts=entry.getValue(); holdSettings=false;
-            downEvent=MotionEvent.obtain(e);
-            postDelayed(holdTimer, symbolHoldMs > 0 ? symbolHoldMs : ViewConfiguration.getLongPressTimeout());
-            return;
-        }
-        if(settingsKey!=null && settingsKey.isShown()) {
-            Rect r=bounds(settingsKey);
-            if(!r.isEmpty() && r.contains((int)px,(int)py)) {
-                holdKey=settingsKey; holdOpts=null; holdSettings=true;
-                downEvent=MotionEvent.obtain(e);
-                postDelayed(holdTimer, ViewConfiguration.getLongPressTimeout());
+    void reservePreviewRight(int pixels) {
+        if (reservedRight != pixels) hidePreview();
+        reservedRight = pixels;
+    }
+
+    private void showPreview(View key, int pointerId) {
+        String label = (String) key.getTag(R.id.key_preview_label);
+        if (label == null) return;
+        preview.show(this, bounds(key), label, pointerId, theme, reservedRight);
+        invalidate();
+    }
+
+    private void releasePreview() {
+        preview.release();
+        invalidate();
+    }
+
+    // Swipes and long presses cancel the same child touch stream.
+    void previewTouch(View key, MotionEvent e) {
+        int action = e.getActionMasked();
+        int id = e.getPointerId(0);
+        if (action == MotionEvent.ACTION_DOWN) {
+            showPreview(key, id);
+        } else if (preview.owns(id)) {
+            if (action == MotionEvent.ACTION_CANCEL || (e.getFlags() & MotionEvent.FLAG_CANCELED) != 0
+                    || e.getX() < -slopPx || e.getX() >= key.getWidth() + slopPx
+                    || e.getY() < -slopPx || e.getY() >= key.getHeight() + slopPx) {
+                hidePreview();
+            } else if (action == MotionEvent.ACTION_UP) {
+                releasePreview();
             }
         }
+    }
+
+    private void hidePreview() {
+        if (!preview.visible()) return;
+        preview.cancel();
+        invalidate();
+    }
+
+    private void armHold(MotionEvent e, View key) {
+        if (key == null || (key != settingsKey && !holdKeys.containsKey(key))) return;
+        holdKey = key;
+        holdOpts = holdKeys.get(key);
+        holdSettings = key == settingsKey;
+        downEvent = MotionEvent.obtain(e);
+        postDelayed(holdTimer, !holdSettings && symbolHoldMs > 0 ? symbolHoldMs : ViewConfiguration.getLongPressTimeout());
     }
     private void cancelHoldTimer() {
         removeCallbacks(holdTimer);
@@ -511,6 +583,7 @@ final class SwipeBoard extends LinearLayout {
             float top=Math.max(r.top-cellH-2*density,-getTop());
             popup.set(left,top,left+w,top+cellH);
         }
+        holdDefault = holdSel;
         invalidate();
     }
     private boolean handleHold(MotionEvent e,int action) {
@@ -520,6 +593,9 @@ final class SwipeBoard extends LinearLayout {
             boolean inHeight=py>=popup.top-cellH && py<=Math.max(holdKeyBottom,popup.bottom+cellH);
             if(holdSettings) {
                 holdSel=inHeight && px>=popup.left-cellW && px<=popup.right+cellW ? 0 : -1;
+            } else if (py >= popup.bottom && pressTarget(px, py) == holdKey) {
+                // The key's share of a gap may lie directly below the next popup option.
+                holdSel = holdDefault;
             } else {
                 holdSel=inHeight ? Math.min(holdOpts.length-1,Math.max(0,(int)((px-popup.left)/cellW))) : -1;
             }
@@ -556,13 +632,13 @@ final class SwipeBoard extends LinearLayout {
     }
 
     private PendingTap tapAt(int id, float x, float y) {
-        char ch = keyAt(x, y);
-        View view = ch == 0 ? spaceKey : letters.get(ch);
+        View view = pressTarget(x, y);
         if (view == null) return null;
+        char ch = view == spaceKey ? ' ' : letterFor(view);
+        if (ch == 0) return null;
         Rect r = bounds(view);
-        if (!r.contains((int)x, (int)y)) return null;
         r.inset(-slopPx, -slopPx);
-        return new PendingTap(id, ch == 0 ? ' ' : ch, r);
+        return new PendingTap(id, ch, r);
     }
 
     private boolean handleOverlap(MotionEvent e) {
@@ -595,6 +671,7 @@ final class SwipeBoard extends LinearLayout {
             if (next != null) {
                 overlapping.add(next);
                 vibrateOnPress();
+                if (next.key != ' ') showPreview(letters.get(next.key), next.pointer);
             }
         }
         for (PendingTap tap : overlapping) {
@@ -607,6 +684,10 @@ final class SwipeBoard extends LinearLayout {
             if (i == index && (action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_UP)) {
                 tap.released = true;
                 if ((e.getFlags() & MotionEvent.FLAG_CANCELED) != 0) tap.cancelled = true;
+            }
+            if (preview.owns(tap.pointer)) {
+                if (tap.cancelled) hidePreview();
+                else if (tap.released) releasePreview();
             }
         }
         // Fingers can lift in the opposite order. Never commit the later tap first.
@@ -623,18 +704,21 @@ final class SwipeBoard extends LinearLayout {
 
     @Override public boolean dispatchTouchEvent(MotionEvent e) {
         int action=e.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN
+                || action == MotionEvent.ACTION_CANCEL) hidePreview();
         if(action==MotionEvent.ACTION_DOWN && deleteRuler!=null) {
             deleteRuler=null;
             invalidate();
         }
         if (handleOverlap(e)) return true;
+        View target = null;
         if (action == MotionEvent.ACTION_DOWN) {
             lastDownX = e.getX() + rawOffsetX(e);
             lastDownY = e.getY() + rawOffsetY(e);
+            target = pressTarget(lastDownX, lastDownY);
             spaceTouchActive = false;
             hasLastSpaceTap = false;
         }
-        boolean spaceHitOnDown = action == MotionEvent.ACTION_DOWN && hitSpace(e);
         if (spaceTouchActive) {
             if (action == MotionEvent.ACTION_UP) {
                 if ((e.getFlags() & MotionEvent.FLAG_CANCELED) == 0) {
@@ -649,10 +733,10 @@ final class SwipeBoard extends LinearLayout {
                 hasLastSpaceTap = false;
             }
         }
-        if(held.handle(e)) {
+        if(held.handle(e, target)) {
             if(action==MotionEvent.ACTION_DOWN) {
                 vibrateOnPress();
-                spaceTouchActive = spaceHitOnDown;
+                spaceTouchActive = target == spaceKey;
                 cancelTrace(); captured=false;
                 if(getParent()!=null) getParent().requestDisallowInterceptTouchEvent(true);
             } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
@@ -679,9 +763,9 @@ final class SwipeBoard extends LinearLayout {
             }
         }
         if (action==MotionEvent.ACTION_DOWN) {
-            begin(e);
-            armHold(e);
-            return super.dispatchTouchEvent(e) || motion.armed();
+            begin(e, target);
+            armHold(e, target);
+            return dispatchKeyDown(e, target) || motion.armed();
         }
         if (action==MotionEvent.ACTION_CANCEL || action==MotionEvent.ACTION_POINTER_DOWN) {
             SwipeStatus.trace("touch interrupted: "+action+" captured="+captured);
@@ -834,6 +918,7 @@ final class SwipeBoard extends LinearLayout {
 
     @Override protected void dispatchDraw(Canvas canvas) {
         super.dispatchDraw(canvas);
+        if (preview.visible() && preview.draw(canvas, theme)) postInvalidateOnAnimation();
         if(deleteRuler!=null) {
             if(deleteRuler.draw(canvas,theme)) postInvalidateOnAnimation();
             else if(deleteRuler.isClosing()) deleteRuler=null;
