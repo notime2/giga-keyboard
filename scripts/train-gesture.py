@@ -22,7 +22,7 @@ import orjson
 import torch
 from torch import nn
 from torch.nn import functional as F
-from typing_vocabulary import load_vocabulary
+from typing_vocabulary import swipe_prior
 
 STEPS, FEATURES, WIDTH = 48, 16, 32
 DILATIONS = (1, 1, 2, 4, 8, 1)
@@ -326,13 +326,24 @@ def russian_prior(root):
             word = orjson.loads(record)["word"].lower().replace("ё", "е")
             counts[word] += 1
     source = Path(__file__).resolve().parents[1] / "app/src/main/assets/typing/ru.hextm"
-    words, _, fingerprint = load_vocabulary(source)
+    words, prior, fingerprint = swipe_prior(source, counts)
 
     def code(word):
-        n = counts[word.replace("ё", "е")]
+        n = prior[word.replace("ё", "е")]
         return round(63 * min(4.0, math.log(max(2, n) / 2)))
 
     return fingerprint + bytes(code(word) for word in words)
+
+
+def refresh_prior(original, destination, prior):
+    """Rebuild the dictionary-indexed part without retraining the two geometric encoders."""
+    data = original.read_bytes()
+    magic, crc, old_size = struct.unpack_from(">4sII", data)
+    count = WIDTH * (FEATURES * 3 + 1) + (len(DILATIONS) - 1) * WIDTH * (WIDTH * 3 + 1) + 6 * (WIDTH + 1)
+    if magic != b"GGS3" or len(data) != 12 + count * 8 + old_size or zlib.crc32(data[12:]) != crc:
+        raise ValueError(f"Invalid paired gesture model: {original}")
+    body = data[12:12 + count * 8] + prior
+    destination.write_bytes(struct.pack(">4sII", magic, zlib.crc32(body), len(prior)) + body)
 
 
 def pair_models(first, english, destination, prior=b""):
@@ -458,6 +469,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("inputs", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--refresh-prior", type=Path, help="Reuse a paired GGS3 encoder and rebuild its Russian prior")
     parser.add_argument(
         "--include-neuroswipe", action="store_true", help="Add the RU research training slice"
     )
@@ -472,6 +484,9 @@ if __name__ == "__main__":
     parser.add_argument("--batch", type=int, default=320)
     parser.add_argument("--threads", type=int, default=5)
     args = parser.parse_args()
+    if args.refresh_prior:
+        refresh_prior(args.refresh_prior, args.output, russian_prior(args.inputs))
+        raise SystemExit(0)
     if args.epochs < 1 or args.extra_epochs < 0 or args.batch < 1 or args.threads < 1:
         parser.error("Expected positive epochs, batch size and threads, and nonnegative extra epochs")
     if args.pair_english and args.pair_english.resolve() == args.output.resolve():

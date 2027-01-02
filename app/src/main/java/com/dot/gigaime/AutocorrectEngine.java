@@ -75,8 +75,20 @@ public final class AutocorrectEngine {
         }
     }
 
-    private volatile Slot ruSlot;
-    private volatile Slot enSlot;
+    // Both views share the mapped vocabulary and n-grams. Publish them together
+    // so a settings change also applies to a language still loading on the worker.
+    private static final class Language {
+        final Slot filtered, unfiltered;
+
+        Language(TypingModel model, TrigramModel trigrams) {
+            filtered = new Slot(model, trigrams);
+            TypingModel open = model.withoutProfanityFilter();
+            unfiltered = open == model ? filtered : new Slot(open, trigrams);
+        }
+    }
+
+    private volatile Language ruLanguage, enLanguage;
+    private volatile boolean filterProfanity = true;
 
     private final RetroactiveRepair.State ruState = new RetroactiveRepair.State();
     private final RetroactiveRepair.State enState = new RetroactiveRepair.State();
@@ -90,30 +102,47 @@ public final class AutocorrectEngine {
 
     public AutocorrectEngine(TypingModel ruModel, TrigramModel ruTrigrams,
                              TypingModel enModel, TrigramModel enTrigrams) {
-        if (ruModel != null) this.ruSlot = new Slot(ruModel, ruTrigrams);
-        if (enModel != null) this.enSlot = new Slot(enModel, enTrigrams);
+        setRussianModel(ruModel, ruTrigrams);
+        setEnglishModel(enModel, enTrigrams);
     }
 
     public void setRussianModel(TypingModel model, TrigramModel trigrams) {
-        this.ruSlot = model != null ? new Slot(model, trigrams) : null;
+        ruLanguage = model == null ? null : new Language(model, trigrams);
     }
 
     public void setEnglishModel(TypingModel model, TrigramModel trigrams) {
-        this.enSlot = model != null ? new Slot(model, trigrams) : null;
+        enLanguage = model == null ? null : new Language(model, trigrams);
+    }
+
+    void setProfanityFilter(boolean enabled) {
+        filterProfanity = enabled;
+    }
+
+    TypingModel.NeverSuggest swipeFilter(boolean russian) {
+        Language language = russian ? ruLanguage : enLanguage;
+        return language == null ? null : language.filtered.model.neverSuggest();
+    }
+
+    boolean filterProfanity() { return filterProfanity; }
+
+    private Slot slot(boolean russian) {
+        Language language = russian ? ruLanguage : enLanguage;
+        if (language == null) return null;
+        return filterProfanity ? language.filtered : language.unfiltered;
     }
 
     public TypingModel model(boolean russian) {
-        Slot s = russian ? ruSlot : enSlot;
+        Slot s = slot(russian);
         return s != null ? s.model : null;
     }
 
     public TrigramModel trigrams(boolean russian) {
-        Slot s = russian ? ruSlot : enSlot;
+        Slot s = slot(russian);
         return s != null ? s.trigrams : null;
     }
 
     public SpatialDecoder decoder(boolean russian) {
-        Slot s = russian ? ruSlot : enSlot;
+        Slot s = slot(russian);
         return s != null ? s.decoder : null;
     }
 
@@ -222,7 +251,7 @@ public final class AutocorrectEngine {
         if (rawTyped == null || rawTyped.isEmpty()) {
             return new BoundaryDecision(null, Collections.emptyList(), Collections.emptyList(), false, false);
         }
-        Slot slot = russian ? ruSlot : enSlot;
+        Slot slot = slot(russian);
         if (slot == null || slot.model == null) {
             return new BoundaryDecision(null, Collections.emptyList(), Collections.emptyList(), false, false);
         }
@@ -422,7 +451,7 @@ public final class AutocorrectEngine {
 
     public String checkRetroactive(RetroactiveRepair.FinishedWord prev, String curWord,
                                    boolean russian, boolean autoYo) {
-        Slot slot = russian ? ruSlot : enSlot;
+        Slot slot = slot(russian);
         if (slot == null || slot.model == null || prev == null || curWord == null || curWord.isEmpty()) {
             return null;
         }
@@ -478,7 +507,7 @@ public final class AutocorrectEngine {
                            String secondRaw, List<SpatialDecoder.Tap> secondTaps,
                            String leftContextBeforeFirst, boolean russian,
                            WordTable personalBase, WordTable personalAdded) {
-        Slot slot = russian ? ruSlot : enSlot;
+        Slot slot = slot(russian);
         if (slot == null || slot.model == null || firstRaw == null || secondRaw == null) return null;
         if (TokenPolicy.shouldSkipToken(firstRaw, leftContextBeforeFirst)
                 || TokenPolicy.shouldSkipToken(secondRaw, "")) {

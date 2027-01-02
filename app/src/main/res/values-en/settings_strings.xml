@@ -22,6 +22,8 @@
     <string name="cursor_control">Cursor</string>
     <string name="settings_next_word">Next-word suggestions</string>
     <string name="settings_next_word_hint">Tap a suggestion after two letters to finish a word or after a space to continue a phrase. Swipe typing also uses the preceding words. Works with autocorrect off.</string>
+    <string name="settings_profanity_filter">Profanity filter</string>
+    <string name="settings_profanity_filter_hint">Hides profanity in suggestions, autocorrect and swipe results. Turn it off to rank these words like any others.</string>
     <string name="settings_word_personalization">Word personalization</string>
     <string name="settings_word_personalization_hint">Learns from familiar words and phrases, suggestions you pick and corrections you undo. Your profile stays on your phone and is off in private fields.</string>
     <string name="settings_word_learning">Russian · %1$d of %2$d confirmations before the first adjustment</string>

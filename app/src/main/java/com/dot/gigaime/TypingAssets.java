@@ -45,6 +45,14 @@ final class TypingAssets {
         }
     }
 
+    static TypingModel.NeverSuggest loadFilter(AssetManager assets, boolean russian) {
+        try (InputStream in = assets.open(DIR + "never-suggest.tsv")) {
+            return TypingModel.NeverSuggest.fromInputStream(in, russian ? "ru" : "en");
+        } catch (IOException | RuntimeException ignored) {
+            return null;
+        }
+    }
+
     static Bundle load(Context context, boolean russian) throws IOException {
         AssetManager assets = context.getApplicationContext().getAssets();
         String lang = russian ? "ru" : "en";
@@ -62,10 +70,7 @@ final class TypingAssets {
             capitals = TypingModel.CapitalsTable.fromBuffer(mapOrRead(assets, DIR + lang + ".capitals"));
         } catch (IOException | RuntimeException ignored) {}
 
-        TypingModel.NeverSuggest neverSuggest = null;
-        try (InputStream in = assets.open(DIR + "never-suggest.tsv")) {
-            neverSuggest = TypingModel.NeverSuggest.fromInputStream(in, lang);
-        } catch (IOException | RuntimeException ignored) {}
+        TypingModel.NeverSuggest neverSuggest = loadFilter(assets, russian);
 
         TypingModel.UnambiguousYo unambiguousYo = null;
         if (russian) {

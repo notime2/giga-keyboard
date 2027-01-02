@@ -63,13 +63,12 @@ def score(predict, texts, lang):
 
 def bench(args):
     nw.verify(args.source_dir)
-    blocked = nw.blocked_words(args.source_dir)
     for lang in nw.CORPORA:
         tests = {name: test_set(args.source_dir, lang, name) for name in nw.CORPORA[lang]}
         keys = {nw.dedup_key(t) for rows in tests.values() for t in rows}
         held = lambda key: not held_out(key) and key not in keys
         c2, c3 = nw.count(lang, {n: nw.corpus(args.source_dir, lang, n, held) for n in nw.CORPORA[lang]})
-        tables = nw.build(lang, c2, c3, blocked)
+        tables = nw.build(lang, c2, c3, valid_only=nw.load_valid_only(args.source_dir, lang))
         models = [("n-gram", lambda h: lookup(tables, h))]
         if args.baseline: models.insert(0, ("baseline", legacy(args.baseline, lang)))
         for name, rows in tests.items():

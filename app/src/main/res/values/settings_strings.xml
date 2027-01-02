@@ -22,6 +22,8 @@
     <string name="cursor_control">Курсор</string>
     <string name="settings_next_word">Подсказки следующего слова</string>
     <string name="settings_next_word_hint">После двух букв можно выбрать целое слово, а после пробела - продолжение фразы. При свайпе клавиатура тоже учитывает начало фразы. Работает и без автокоррекции.</string>
+    <string name="settings_profanity_filter">Цензура мата</string>
+    <string name="settings_profanity_filter_hint">Скрывает мат в подсказках, автокоррекции и вариантах свайпа. Выключите, чтобы такие слова предлагались наравне с остальными.</string>
     <string name="settings_word_personalization">Персонализация слов</string>
     <string name="settings_word_personalization_hint">Клавиатура учится на привычных словах, фразах, выбранных подсказках и отменах. Профиль хранится на телефоне. В приватных полях он отключён.</string>
     <string name="settings_word_learning">Русский · %1$d из %2$d слов до первой подстройки</string>

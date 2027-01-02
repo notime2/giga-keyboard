@@ -172,7 +172,8 @@ public final class TokenPolicy {
         String suffixLower = suffixOrig.toLowerCase(Locale.ROOT);
 
         int prefixIdx = model.indexOf(prefixLower);
-        if (prefixIdx < 0 || model.unigramCost(prefixIdx) > SHIFTED_SPLIT_MAX_PREFIX_UNI) {
+        if (prefixIdx < 0 || model.isBlocked(prefixIdx) || model.isBlocked(suffixLower)
+                || model.unigramCost(prefixIdx) > SHIFTED_SPLIT_MAX_PREFIX_UNI) {
             return null;
         }
         if (model.capitalPercent(suffixLower) < SHIFTED_SPLIT_MIN_CAPITAL_PERCENT) {

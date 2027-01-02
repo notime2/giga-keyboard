@@ -599,6 +599,9 @@ public final class SetupActivity extends Activity {
         toggle(card, getString(R.string.settings_next_word), SwipePrefs.nextWordSuggestions(this),
             (v, checked) -> SwipePrefs.nextWordSuggestions(this, checked));
         text(card, getString(R.string.settings_next_word_hint), 14, false, theme.muted, 4);
+        toggle(card, getString(R.string.settings_profanity_filter), SwipePrefs.profanityFilter(this),
+            (v, checked) -> SwipePrefs.profanityFilter(this, checked));
+        text(card, getString(R.string.settings_profanity_filter_hint), 14, false, theme.muted, 4);
         toggle(card, getString(R.string.settings_word_personalization), SwipePrefs.wordPersonalization(this),
             (v, checked) -> {
                 SwipePrefs.wordPersonalization(this, checked);

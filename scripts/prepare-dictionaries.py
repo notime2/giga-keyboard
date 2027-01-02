@@ -13,7 +13,7 @@ for lang, original, pattern in [('ru', 'ru', r'[а-яё]{2,24}'), ('en', 'en_US'
     with gzip.open(Path(sys.argv[1]) / (original + '.combined.gz'), 'rt', encoding='utf-8') as f:
         for row in f:
             row = row.lstrip()
-            if not row.startswith('word=') or 'not_a_word=true' in row or 'possibly_offensive=true' in row:
+            if not row.startswith('word=') or 'not_a_word=true' in row:
                 continue
             fields = dict(part.split('=', 1) for part in row.strip().split(',') if '=' in part)
             word = fields.get('word','').lower()

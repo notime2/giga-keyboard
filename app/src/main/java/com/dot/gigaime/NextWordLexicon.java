@@ -302,6 +302,21 @@ final class NextWordLexicon {
         h.last = last;
         h.word = word;
         table.lookup(h);
+        // The same raw row also feeds completions, neural ranking and the
+        // table-only fallback. Never modify it in place when the setting changes.
+        if (model != null && h.row != null) {
+            String[] visible = null;
+            int n = 0;
+            for (String candidate : h.row) {
+                if (model.isBlocked(candidate.toLowerCase(Locale.ROOT))) {
+                    if (visible == null) visible = h.row.clone();
+                } else {
+                    if (visible != null) visible[n] = candidate;
+                    n++;
+                }
+            }
+            if (visible != null) h.row = n == 0 ? null : Arrays.copyOf(visible, n);
+        }
         return h;
     }
 }

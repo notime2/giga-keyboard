@@ -12,8 +12,7 @@ public final class SwipeTrainingVocabulary {
     public static void main(String[] args) throws Exception {
         Path typing = Path.of("app/src/main/assets/typing");
         Path d = typing.resolveSibling("dictionaries");
-        var blocked = TypingModel.NeverSuggest.fromPath(typing.resolve("never-suggest.tsv"), "ru");
-        TypingModel model = TypingModel.fromPath(typing.resolve("ru.hextm")).withTables(null, null, blocked, null);
+        TypingModel model = TypingModel.fromPath(typing.resolve("ru.hextm"));
         WordTable table = SwipeDecoder.mergedTable(Files.newBufferedReader(d.resolve("ru.txt")),
             Files.newBufferedReader(d.resolve("ru-aosp.txt")), Files.newBufferedReader(d.resolve("ru-modern.txt")), true);
         table = SwipeDecoder.withTypingVocabulary(table, model);
@@ -25,13 +24,13 @@ public final class SwipeTrainingVocabulary {
         Set<String> have = new HashSet<>();
         try (BufferedWriter output = Files.newBufferedWriter(Path.of(args[1]))) {
             for (String word : table.keys) {
-                if (word == null || blocked.isBlocked(word)) continue;
+                if (word == null) continue;
                 String folded = word.replace('ё', 'е');
                 if (have.add(folded)) output.write(folded + "\tswipe\n");
             }
             for (String line : Files.readAllLines(Path.of(args[0]))) {
                 String word = line.substring(0, line.indexOf('\t'));
-                if (have.contains(word) || blocked.isBlocked(word) || WordLexicon.normalize(word, true) == null) continue;
+                if (have.contains(word) || WordLexicon.normalize(word, true) == null) continue;
                 String source = model.indexOf(word) >= 0 ? "typing" : spoken.contains(word) ? "spoken"
                     : valid.contains(word) ? "valid" : "other";
                 output.write(word + "\t" + source + "\n");

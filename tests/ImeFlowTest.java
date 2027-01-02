@@ -46,7 +46,7 @@ public final class ImeFlowTest extends Instrumentation {
     private FixtureActivity app;
     private boolean holds, symbols, choices, comma, suggestions, autocorrect, learning;
     private boolean overlap, spaceLanguage, filters, dictationEdits, personalization, keyPress, keyVibration;
-    private boolean nextWordsOff, completions, swipeOnly, phrases, keyPreview, keyGaps;
+    private boolean nextWordsOff, completions, profanity, swipeOnly, phrases, keyPreview, keyGaps;
     private String acMode;
     private EditText field;
     @Override public void onCreate(Bundle args) {
@@ -62,6 +62,7 @@ public final class ImeFlowTest extends Instrumentation {
         phrases=args!=null && "phrases".equals(args.getString("suite"));
         swipeOnly=args!=null && "swipe-only".equals(args.getString("suite"));
         completions=args!=null && "completions".equals(args.getString("suite"));
+        profanity=args!=null && "profanity".equals(args.getString("suite"));
         personalization=args!=null && "personalization".equals(args.getString("suite"));
         overlap=args!=null && "overlap".equals(args.getString("suite"));
         keyGaps=args!=null && "key-gaps".equals(args.getString("suite"));
@@ -177,6 +178,11 @@ public final class ImeFlowTest extends Instrumentation {
                 out.putString("stream",nextWordsOff
                     ? "\nPASS: next words disabled; swipe and clipboard still work.\n"
                     : "\nPASS: RU/EN next words, Russian fallback, English texting continuation and capital I, live clipboard filtering and explicit selection paste, private editors and stale cursor/editor isolation.\n");
+                finish(-1,out); return;
+            }
+            if(profanity) {
+                testProfanity(acMode);
+                out.putString("stream","\nPASS: RU/EN profanity filter ("+acMode+").\n");
                 finish(-1,out); return;
             }
             if(completions) {
@@ -1742,6 +1748,45 @@ public final class ImeFlowTest extends Instrumentation {
             scrollSettings();
         }
         throw new AssertionError("Setup control not found: "+String.join("/",labels));
+    }
+
+    // Fresh preview profile. Restart the IME between save and restore.
+    private void testProfanity(String mode) {
+        String[] filter={"Цензура мата","Profanity filter"};
+        String[] next={"Подсказки следующего слова","Next-word suggestions"};
+        boolean restore="restore".equals(mode);
+        openSetup();
+        if(setupControl(filter).isChecked()==restore) throw new AssertionError("Unexpected filter state");
+        returnToFixture();
+        if(!restore) {
+            setSetupSwitch(true,next);
+            resetAndFocus(app.normal);
+            if("EN".contentEquals(findNode("EN","RU").getText())) tap("EN");
+            spaceAfter("тест");
+            touchWord("пизд");
+            expectQuiet("default filter","тест пизд","пиздец");
+            touchWord("ец"); touchKey("Пробел"); expect("тест пиздец ");
+            setSetupSwitch(false,filter);
+        }
+        resetAndFocus(app.normal);
+        if("EN".contentEquals(findNode("EN","RU").getText())) tap("EN");
+        spaceAfter("тест");
+        touchWord("пизд"); tap("пиздец"); expect("тест пиздец ");
+        tap("RU");
+        spaceAfter("test");
+        touchWord("fuc"); tap("fuck"); expect("test fuck ");
+        resetAndFocus(app.privateText);
+        touchWord("fuc"); expectQuiet("private prefix","fuc","fuck");
+        if(restore) {
+            setSetupSwitch(true,filter);
+            resetAndFocus(app.normal);
+            spaceAfter("test");
+            touchWord("fuc"); expectQuiet("filter back on","test fuc","fuck");
+            tap("EN");
+            spaceAfter("тест");
+            touchWord("пизд"); expectQuiet("cached Russian model","тест пизд","пиздец");
+            setSetupSwitch(false,next);
+        }
     }
 
     // Disposable emulator. Run once with "save", restart the preview IME, then run with "restore".

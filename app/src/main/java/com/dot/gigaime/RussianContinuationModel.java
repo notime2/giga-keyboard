@@ -15,14 +15,14 @@ import java.util.zip.CRC32;
 /** One Russian context computation shared by the strip, completions and swipe. */
 final class RussianContinuationModel {
     private static final int MAGIC = 0x314e5247; // GRN1, little endian
-    private static final int LIMIT = 20, VOCAB = 43132, OUTPUTS = 18850, SHORTLIST = 48;
+    private static final int LIMIT = 20, VOCAB = 43132, SHORTLIST = 48;
     private static final int HEADER = 16, WEIGHT_BYTES = 63656352, MAX_SIZE = WEIGHT_BYTES + 2_000_000;
     private final ByteBuffer weights;
     private final PieceIndex pieces;
     private final byte[] fingerprint = new byte[16];
     private final char[] alphabet = new char[256], rows;
     private final long[] merges;
-    private final String[] words = new String[OUTPUTS];
+    private final String[] words;
     private volatile TypingModel verified;
 
     private static native int scratchBytes();
@@ -83,7 +83,9 @@ final class RussianContinuationModel {
         ((Buffer) b).limit(metadata);
         b.get(fingerprint);
         pieces = index == null ? null : new PieceIndex(index, fingerprint, checksum);
-        if (b.getInt() != VOCAB || b.getInt() != OUTPUTS) throw new IOException("Wrong GRN1 vocabulary");
+        int vocab = b.getInt(), outputs = b.getInt();
+        if (vocab != VOCAB || outputs < SHORTLIST || outputs > VOCAB) throw new IOException("Wrong GRN1 vocabulary");
+        words = new String[outputs];
         int tokens = b.getInt(), pairs = b.getInt();
         if (tokens != 50257 || pairs != 43060) throw new IOException("Invalid Russian tokenizer");
         for (int i = 0; i < alphabet.length; ++i) {
@@ -103,7 +105,7 @@ final class RussianContinuationModel {
             merges[i] = ((long) a << 32) | ((long) c << 16) | target;
         }
         Arrays.sort(merges);
-        for (int i = 0; i < OUTPUTS; ++i) {
+        for (int i = 0; i < words.length; ++i) {
             byte[] encoded = new byte[b.get() & 255];
             b.get(encoded);
             words[i] = new String(encoded, StandardCharsets.UTF_8);
@@ -139,7 +141,7 @@ final class RussianContinuationModel {
             if (!Arrays.equals(fingerprint, vocabulary) || b.getInt() != modelChecksum)
                 throw new IOException("Mismatched piece index");
             int size = b.getInt();
-            if (size <= 0 || size > 160000 || b.remaining() != size * 6 + VOCAB)
+            if (size <= 0 || size > 200000 || b.remaining() != size * 6 + VOCAB)
                 throw new IOException("Invalid word count");
             first = new char[size];
             second = new char[size];
@@ -270,7 +272,7 @@ final class RussianContinuationModel {
             refined = null;
             // This array belongs to one immutable response. A worker can start
             // a new calculation while a swipe still uses the previous scores.
-            float[] logits = new float[pieces == null ? OUTPUTS : VOCAB];
+            float[] logits = new float[pieces == null ? words.length : VOCAB];
             if (!run(weights, scratch, tokens, same, logits)) return null;
             Scores next = select(logits, this, tokens);
             if (next != null) {
@@ -503,7 +505,7 @@ final class RussianContinuationModel {
     private Scores select(float[] logits, Session session, int[] tokens) {
         int[] best = new int[SHORTLIST];
         int n = 0;
-        for (int i = 0; i < OUTPUTS; i++) {
+        for (int i = 0; i < words.length; i++) {
             if (n == SHORTLIST && logits[i] <= logits[best[n - 1]]) continue;
             int j = Math.min(n, SHORTLIST - 1);
             while (j > 0 && logits[i] > logits[best[j - 1]]) {
@@ -515,7 +517,7 @@ final class RussianContinuationModel {
         }
         float peak = logits[best[0]];
         double total = 0.;
-        for (int i = 0; i < OUTPUTS; ++i) total += Math.exp(logits[i] - peak);
+        for (int i = 0; i < words.length; ++i) total += Math.exp(logits[i] - peak);
         if (!Double.isFinite(total) || total < 1.) return null;
         Scores scores = new Scores(pieces, logits, session, tokens);
         for (int i = 0; i < SHORTLIST; i++) {

@@ -34,8 +34,10 @@ final class PredictiveInputTest {
             try (InputStream input = Files.newInputStream(dicts.resolve("next-words.bin"))) {
                 enhanced = NextWordLexicon.read(input, ru ? network : null, ru ? null : network);
             }
+            require(network.matches(model), "context embeddings use the rebuilt " + lang + " IDs");
             testAfterSpace(dicts, typing, ru, network, model, tri, words, enhanced);
             testSharedRussianContext(dicts, typing, ru, network, model, tri, words, enhanced);
+            testProfanityFilter(ru, model, tri, words, enhanced, next);
             String prefix = ru ? "рож" : "mes";
             String context = ru ? "с днём " : "send a text ";
             String target = ru ? "рождения" : "message";
@@ -94,7 +96,74 @@ final class PredictiveInputTest {
                     "no blocked predictions in any position");
             }
         }
-        System.out.println("Predictive input: contextual RU/EN completions, dictionary, casing, filtering and learning passed");
+        System.out.println("Predictive input: contextual RU/EN completions, dictionary, casing, profanity on/off and learning passed");
+    }
+
+    private static void testProfanityFilter(boolean ru, TypingModel filtered, TrigramModel tri,
+                                            WordTable words, NextWordLexicon next, NextWordLexicon table) throws IOException {
+        String word = ru ? "пиздец" : "fuck";
+        String prefix = ru ? "пизд" : "fuc";
+        String context = ru ? "какой" : "please";
+        WordTable empty = WordTable.EMPTY;
+        WordProfile profile = new WordProfile();
+        for (int i = 0; i < 3; i++) profile.learn(word, context, null, WordProfile.TYPED);
+        TypingModel open = filtered.withoutProfanityFilter();
+        require(filtered.isBlocked(word) && !open.isBlocked(word) && tri.matches(open),
+            "switching filters must preserve the original model and its trigram IDs");
+        for (String common : ru ? List.of("хуй", "блять", "пиздец", "заебись", "долбоёб", "еблан", "дохуя")
+                                : List.of("fuck", "fucked", "shit", "asshole")) {
+            int id = open.indexOf(common);
+            require(id >= 0 && filtered.indexOf(common) == id && filtered.isBlocked(id) && !open.isBlocked(id),
+                "ordinary vocabulary entry in both modes " + common);
+            require(open.frequencyCost(id) == filtered.frequencyCost(id) && words.weightOf(common) > 1,
+                "switch changes visibility only " + common);
+        }
+        if (ru) {
+            require(words.weightOf("заебись") >= 198 && words.weightOf("долбоёб") >= 145
+                    && words.weightOf("еблан") >= 96, "retain attested weights beyond the 32k and 50k cuts");
+        }
+        String lead = ru ? "всё всегда " : "give a ";
+        String ending = ru ? "заебись" : "fuck";
+        for (TypingModel model : List.of(filtered, open, filtered)) {
+            String[] row = table.following(lead, lead.length(), true, ru, null, model, words);
+            require((row != null && Arrays.asList(row).contains(ending)) == (model == open),
+                "table-only output obeys current filter without mutating its cached row");
+        }
+        if (!ru) {
+            String[] original = next.following("give a ", 7, true, false, null, filtered, words);
+            String[] restored = next.following("give a ", 7, true, false, null, open, words);
+            require(original != null && !Arrays.asList(original).contains(word)
+                    && restored != null && Arrays.asList(restored).contains(word),
+                "ordinary next words, without a personal profile");
+        }
+        for (TypingModel model : List.of(filtered, open, filtered)) {
+            boolean allow = model == open;
+            WordPredictor predictor = new WordPredictor(model, tri);
+            List<String> options = predictor.complete(prefix, "", next, null, words, empty, empty);
+            require(options.contains(word) == allow, "ordinary completions without learning " + options);
+            String title = Character.toUpperCase(prefix.charAt(0)) + prefix.substring(1);
+            require(predictor.complete(title, "", next, null, words, empty, empty)
+                .contains(Character.toUpperCase(word.charAt(0)) + word.substring(1)) == allow, "initial capital");
+            require(predictor.complete(prefix, "https://", next, profile, words, empty, empty).isEmpty(),
+                "technical guard independent of profanity");
+            String[] row = next.following(context + " ", context.length() + 1, true, ru, profile, model, words);
+            require((row != null && Arrays.asList(row).contains(word)) == allow, "learned phrase honors current switch");
+            AutocorrectEngine engine = new AutocorrectEngine();
+            if (ru) engine.setRussianModel(model, tri); else engine.setEnglishModel(model, tri);
+            List<SpatialDecoder.Tap> taps = TypingSmoke.centerTaps(word, TypingSmoke.buildGrid(ru), engine, ru, false);
+            require(!engine.suggest(word, taps, "", ru, false).willReplaceOnSpace, "preserve explicit typing");
+            String typo = word.substring(0, word.length() - 2) + word.charAt(word.length() - 1);
+            taps = TypingSmoke.centerTaps(typo, TypingSmoke.buildGrid(ru), engine, ru, false);
+            require(engine.suggest(typo, taps, "", ru, false).suggestions.contains(word) == allow,
+                "correction suggestions respect the same switch");
+        }
+        String sample = "*\tswear\t" + word + "\n*\tother\tteam\nen\tswear\tonlyen\n*\tlegacy\n";
+        TypingModel.NeverSuggest rules = TypingModel.NeverSuggest.fromBuffer(
+            java.nio.charset.StandardCharsets.UTF_8.encode(sample), ru ? "ru" : "en");
+        TypingModel switched = filtered.withTables(null, null, rules, null).withoutProfanityFilter();
+        require(!switched.isBlocked(word) && switched.isBlocked("team") && switched.isBlocked("legacy"),
+            "the switch only lifts rules tagged as swear");
+        require(rules.isBlocked("onlyen") != ru, "language-specific exclusions");
     }
 
     private static void testSharedRussianContext(Path dicts, Path typing, boolean ru, ContextModel network,
