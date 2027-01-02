@@ -9,6 +9,7 @@ import argparse
 import bz2
 import gzip
 import hashlib
+import io
 import importlib.util
 import itertools
 import re
@@ -155,6 +156,64 @@ def vocabulary_map(words, inputs):
     return np.array([ids.get(word, suffix(word)) for word in words], dtype=">u2")
 
 
+@torch.no_grad()
+def transfer(net, directory, lang, inputs, outputs):
+    """Keep the learned coordinate system of existing on-device profiles.
+
+    GCX2 stores the effective (word + suffix) vectors. Transfer by spelling,
+    initialize new words from their ending, and train only the new rows.
+    """
+    words, _, fingerprint = load_vocabulary(directory / f"{lang}.hextm")
+    raw = (directory / f"{lang}.context").read_bytes()
+    magic, language, size, crc = struct.unpack_from(">4s2sII", raw)
+    if (magic != b"GCX2" or language != lang.encode() or size != len(raw) - 14
+            or zlib.crc32(raw[14:]) != crc or raw[14:30] != fingerprint):
+        raise ValueError("Invalid source context model or dictionary")
+    f = io.BytesIO(raw[30:])
+    if struct.unpack(">I", f.read(4))[0] != len(words):
+        raise ValueError("Context map has a different word count")
+    codes = np.frombuffer(f.read(2 * len(words)), dtype=">u2")
+    old = {word: int(code) for word, code in zip(words, codes) if 3 <= code < INPUTS + 3}
+    classes = {f.read(f.read(1)[0]).decode(): i for i in range(1, OUTPUTS + 1)}
+    if len(set(old.values())) != INPUTS or len(classes) != OUTPUTS:
+        raise ValueError("Incomplete context vocabulary")
+    incoming = [0, 1, 2] + [old.get(w, suffix(w)) for w in inputs] + list(range(INPUTS + 3, TOKENS))
+    outgoing = [0] + [classes.get(w, -1) for w in outputs]
+    new_input = [False] * 3 + [w not in old for w in inputs] + [False] * SUFFIXES
+    new_output = [i < 0 for i in outgoing]
+    net.requires_grad_(False)
+    net.suffix.weight.zero_()
+    net.ending.weight.zero_()
+
+    def copy(param, values, order=None, learn=None):
+        if order is not None:
+            values = values[order]
+        param.copy_(torch.from_numpy(values))
+        if learn is not None:
+            mask = torch.tensor(learn, device=param.device).reshape(-1, *([1] * (param.ndim - 1)))
+            param.requires_grad_(True)
+            param.register_hook(lambda grad: grad * mask)
+
+    for module in (net.embedding, net.layer, net.refine, net.project, net.head, net.query, net.lexical):
+        rows, cols = module.weight.shape
+        scale = np.frombuffer(f.read(4 * rows), dtype=">f4").astype("f")
+        matrix = np.frombuffer(f.read(rows * cols), dtype="i1").reshape(rows, cols) * scale[:, None]
+        if isinstance(module, nn.Embedding):
+            copy(module.weight, matrix, incoming, new_input)
+        else:
+            bias = np.frombuffer(f.read(4 * rows), dtype=">f4").astype("f")
+            if module is net.head:
+                # Initialize new classes at the mean of the low-frequency tail.
+                copy(module.weight, np.vstack((matrix, matrix[-256:].mean(0))), outgoing, new_output)
+                copy(module.bias, np.append(bias, bias[-256:].mean()), outgoing, new_output)
+            else:
+                copy(module.weight, matrix)
+                copy(module.bias, bias)
+    if f.read(1):
+        raise ValueError("Unexpected GCX2 data")
+    print(lang, "new input/output rows", sum(new_input), sum(new_output), flush=True)
+
+
 class ContextModel(nn.Module):
     def __init__(self, words):
         super().__init__()
@@ -285,7 +344,9 @@ def train(lang, args):
     device = torch.device(args.device)
     net = ContextModel(vocab).to(device)
     print(lang, "train events", n, "params", sum(p.numel() for p in net.parameters()), flush=True)
-    opt = torch.optim.AdamW(net.parameters(), lr=0.004)
+    if args.transfer:
+        transfer(net, args.transfer, lang, vocab, outputs)
+    opt = torch.optim.AdamW(net.parameters(), lr=0.004, weight_decay=0.0 if args.transfer else 0.01)
     b = args.batch
     sch = torch.optim.lr_scheduler.OneCycleLR(
         opt, max_lr=0.004, epochs=args.epochs, steps_per_epoch=n // b, pct_start=0.09
@@ -335,11 +396,14 @@ if __name__ == "__main__":
     parser.add_argument("work", type=Path)
     parser.add_argument("--exclude-ted", type=Path, help="Directory with {ru,en}-{valid,test}-ted.tsv")
     parser.add_argument("--refine", action="store_true", help="Add two epochs with same-prefix negatives")
+    parser.add_argument("--transfer", type=Path, help="Adapt new vocabulary rows using previous HXTM/GCX2 files")
     parser.add_argument("--lang", choices=["ru", "en", "both"], default="both")
     parser.add_argument("--epochs", type=int, default=5)
     parser.add_argument("--batch", type=int, default=3072)
     parser.add_argument("--device", default="cpu")
     args = parser.parse_args()
+    if args.transfer and args.refine:
+        parser.error("Refinement trains the entire network and cannot preserve existing profile coordinates")
     if args.batch < 256 or args.batch % 256:
         parser.error("--batch must be a positive multiple of 256 for the in-batch comparisons")
     args.work.mkdir(exist_ok=True, parents=True)

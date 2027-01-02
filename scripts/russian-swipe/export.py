@@ -7,10 +7,14 @@ import json
 import math
 import re
 import struct
+import sys
 import zlib
 from pathlib import Path
 
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from typing_vocabulary import swipe_prior
 
 
 def encoder(path):
@@ -110,6 +114,8 @@ def prepare(counts, sources):
         if not re.search(r"(.)\1\1", word):
             supplement[word] = max(2, min(1100, round(10 * math.sqrt(count))))
     known.update(supplement)
+    model = Path(__file__).resolve().parents[2] / "app/src/main/assets/typing/ru.hextm"
+    _, frequencies, _ = swipe_prior(model, support)
     hashes = {}
     prior = []
     for word in sorted(known):
@@ -117,8 +123,9 @@ def prepare(counts, sources):
         if h in hashes:
             raise ValueError("Duplicate word signature")
         hashes[h] = word
-        if support[word]:
-            prior.append(h | min(255, round(20 * math.log1p(support[word]))))
+        value = min(255, round(20 * math.log1p(frequencies.get(word, 0))))
+        if value:
+            prior.append(h | value)
     return sorted(prior), supplement
 
 

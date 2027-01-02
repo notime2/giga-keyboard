@@ -348,6 +348,20 @@ public final class GigaKeyboard extends InputMethodService {
             applyTheme();
             return;
         }
+        if (SwipePrefs.PROFANITY_FILTER.equals(key)) {
+            autocorrect.setProfanityFilter(SwipePrefs.profanityFilter(this));
+            // Discard pending choices and learning from the previous policy.
+            editGeneration++;
+            pendingSwipe = 0;
+            clearAutocorrectTransient(true);
+            if (strip == Strip.FALLBACK || (strip == Strip.PRIORITY && undo == null)) {
+                currentChoices = null;
+                offer = null;
+                clearStrip();
+            }
+            requestStripRefresh();
+            return;
+        }
         if (SwipePrefs.WORD_PERSONALIZATION.equals(key)) {
             personalize = SwipePrefs.wordPersonalization(this);
             if (personalize) {
@@ -407,6 +421,7 @@ public final class GigaKeyboard extends InputMethodService {
         configureNavigationBar();
         SwipeStatus.debug=(getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0;
         nextWordsEnabled=SwipePrefs.nextWordSuggestions(this);
+        autocorrect.setProfanityFilter(SwipePrefs.profanityFilter(this));
         wordStore = WordProfileStore.get(this);
         learning = new WordLearning(wordStore);
         wordStore.onChange = this::wordProfileChanged;
@@ -1100,7 +1115,7 @@ public final class GigaKeyboard extends InputMethodService {
                     builtIn.set(i, new Lexicon(combined));
                     SwipeTemplate cached = swipeCache.get(i);
                     if (cached != null) {
-                        SwipeDecoder decoder = new SwipeDecoder(combined, cached.centers, gestureModel);
+                        SwipeDecoder decoder = makeSwipeDecoder(ru, combined, cached.centers);
                         PersonalDictionary.LangLexicon custom = PersonalDictionary.wordsIfLoaded(ru);
                         if (custom != null) decoder.prepare(custom.base, custom.added);
                         swipeCache.set(i, new SwipeTemplate(cached.geometry, cached.centers, decoder));
@@ -2086,6 +2101,14 @@ public final class GigaKeyboard extends InputMethodService {
             } catch(java.io.IOException ignored) {}
         });
     }
+    private SwipeDecoder makeSwipeDecoder(boolean ru, WordTable words, Map<Character,SwipeDecoder.Point> centers) {
+        // Private editors use geometry alone. Enforce the switch even on a cold
+        // start, without reading editor context or loading a language model.
+        TypingModel.NeverSuggest loaded = autocorrect.swipeFilter(ru);
+        TypingModel.NeverSuggest rules = loaded != null ? loaded : TypingAssets.loadFilter(getAssets(), ru);
+        return new SwipeDecoder(words, centers, gestureModel,
+            word -> rules != null && rules.isBlocked(word, autocorrect.filterProfanity()));
+    }
     private SwipeDecoder decoder(boolean ru,String layout,Map<Character,SwipeDecoder.Point> centers) throws java.io.IOException {
         int i=ru?0:1;
         SwipeTemplate current=swipeCache.get(i);
@@ -2105,7 +2128,7 @@ public final class GigaKeyboard extends InputMethodService {
                 // Keep both original gesture networks when the extension is unavailable.
             }
         }
-        SwipeDecoder result=new SwipeDecoder(lexicon(ru).words,centers,gestureModel);
+        SwipeDecoder result=makeSwipeDecoder(ru, lexicon(ru).words, centers);
         swipeCache.set(i,new SwipeTemplate(layout, centers, result));
         return result;
     }
@@ -2561,6 +2584,7 @@ public final class GigaKeyboard extends InputMethodService {
         Lexicon lexicon = builtIn.get(russian ? 0 : 1);
         TypingModel model = autocorrect.model(russian);
         TrigramModel trigrams = autocorrect.trigrams(russian);
+        if (model == null) return null; // No unfiltered table output while loading the policy.
         boolean rich = russian && russianNext != null && russianNext.matches(model);
         NextWordLexicon.History history = nextWords.history(before, end, fieldStart, russian, model, rich);
         int[] tokens = rich && history != null ? russianNext.encode(history.phrase) : null;
@@ -2570,7 +2594,7 @@ public final class GigaKeyboard extends InputMethodService {
             if (!pending.finished && !pending.timedOut) return null;
             scores = pending.scores;
         } else nextRequest = null;
-        if (profile == null || lexicon == null || model == null)
+        if (profile == null || lexicon == null)
             return nextWords.rank(history, scores, russian, null, model, trigrams);
         PersonalDictionary.LangLexicon custom = PersonalDictionary.wordsIfLoaded(russian);
         if (custom == null) custom = PersonalDictionary.LangLexicon.EMPTY;

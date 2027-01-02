@@ -105,7 +105,7 @@ def russian_vocabulary(model_dir):
                 labels[index] = piece[1:].lower()
     rows = sorted(labels) + sorted(used.difference(labels))
     rows += [0] * (-len(rows) % 4)
-    if (len(rows), len(labels), len(vocab), len(pairs)) != (43132, 18850, 50257, 43060):
+    if (len(rows), len(vocab), len(pairs)) != (43132, 50257, 43060) or len(labels) < 48:
         raise ValueError("Recheck the GRN1 dimensions before changing the vocabulary")
     indices = [65535] * len(vocab)
     for i, token in enumerate(rows):

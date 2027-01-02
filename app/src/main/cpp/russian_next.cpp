@@ -16,8 +16,7 @@
 
 namespace {
 constexpr int Width = 768, Layers = 12, Heads = 12, Head = Width / Heads;
-constexpr int Limit = 20, Vocab = 43132, Outputs = 18850, Block = 64;
-constexpr int Padded = (Outputs + 3) & ~3;
+constexpr int Limit = 20, Vocab = 43132, Block = 64;
 constexpr int Branches = 4;
 
 struct Input {
@@ -278,7 +277,7 @@ bool forward(Cursor c, Workspace& w, const int32_t* tokens, int start, int count
     quantize(w.input, w.tmp, scale, nullptr, Width, rows);
     // The same last hidden state serves the strip, prefix search and swipe.
     // Keep the original first rows and optionally score the remaining pieces.
-    multiply(w.scores, w.input, emb, outputs == Outputs ? Padded : Vocab, Width / Block, rows);
+    multiply(w.scores, w.input, emb, (outputs + 3) & ~3, Width / Block, rows);
     return true;
 }
 
@@ -306,7 +305,7 @@ Java_com_dot_gigaime_RussianContinuationModel_run(JNIEnv* env, jclass, jobject f
     int length = env->GetArrayLength(tokens);
     int outputs = env->GetArrayLength(scores);
     if (!buffersValid(env, file, scratch) || start < 0 || start >= length || length > Limit ||
-        (outputs != Outputs && outputs != Vocab)) return JNI_FALSE;
+        outputs < 1 || outputs > Vocab) return JNI_FALSE;
     jint ids[Limit];
     env->GetIntArrayRegion(tokens, 0, length, ids);
     if (env->ExceptionCheck()) return JNI_FALSE;
@@ -325,7 +324,7 @@ Java_com_dot_gigaime_RussianContinuationModel_extend(JNIEnv* env, jclass, jobjec
     int count = env->GetArrayLength(first);
     int n = env->GetArrayLength(requests);
     if (!buffersValid(env, file, scratch) || count < 1 || count > Branches || start < 1 || start >= Limit ||
-        env->GetArrayLength(boundaries) != Vocab || n < 1 || n > 160000 || env->GetArrayLength(result) != n)
+        env->GetArrayLength(boundaries) != Vocab || n < 1 || n > 200000 || env->GetArrayLength(result) != n)
         return JNI_FALSE;
     auto* data = static_cast<const uint8_t*>(env->GetDirectBufferAddress(file));
     auto* w = std::launder(static_cast<Workspace*>(env->GetDirectBufferAddress(scratch)));

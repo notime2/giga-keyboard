@@ -40,6 +40,21 @@ final class GestureModelTest {
             SwipeDecoder decoder = new SwipeDecoder(words, keys, model);
             TypingModel language = TypingSmoke.loadTypingModel(typing, ru);
             TrigramModel tri = TrigramModel.fromPath(typing.resolve(lang + ".hxtr"));
+            String swear = ru ? "пиздец" : "fuck";
+            List<SwipeDecoder.Point> exact = TypingSmoke.trace(swear, keys, false);
+            TypingModel unfiltered = language.withoutProfanityFilter();
+            SwipeDecoder.Result allowed = decoder.rankWithContext(exact, WordTable.EMPTY, WordTable.EMPTY,
+                unfiltered, tri, -1, -1);
+            require(allowed.stripWords.length > 0 && swear.equals(allowed.stripWords[0]),
+                "ordinary built-in swipe when filter disabled " + Arrays.toString(allowed.stripWords));
+            SwipeDecoder.Result hidden = decoder.rankWithContext(exact, WordTable.EMPTY, WordTable.EMPTY,
+                language, tri, -1, -1);
+            require(!Arrays.asList(hidden.stripWords).contains(swear) && !Arrays.asList(hidden.runnerUps).contains(swear),
+                "re-enabling filter protects the strip and repair candidates of a warm decoder");
+            SwipeDecoder.Result imported = decoder.rankWithContext(exact, WordTable.ofStrings(Set.of(swear)),
+                WordTable.EMPTY, language, tri, -1, -1);
+            require(!Arrays.asList(imported.stripWords).contains(swear) && !Arrays.asList(imported.runnerUps).contains(swear),
+                "dictionary imports must not bypass the switch");
             if (ru) testRussian(keys, model, decoder, language, tri);
             else {
                 require(RussianSwipeModel.Layout.create(keys) == null, "no Russian features on QWERTY");

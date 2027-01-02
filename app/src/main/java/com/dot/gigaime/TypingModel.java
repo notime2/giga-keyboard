@@ -87,9 +87,15 @@ public final class TypingModel {
     /** Language-filtered blocklist parsed from {@code never-suggest.tsv} (supports lang\tkind\tword, lang\tword, or word). */
     public static final class NeverSuggest {
         private final Set<String> words;
+        private final Set<String> profanity;
 
         private NeverSuggest(Set<String> words) {
+            this(words, Collections.emptySet());
+        }
+
+        private NeverSuggest(Set<String> words, Set<String> profanity) {
             this.words = Collections.unmodifiableSet(words);
+            this.profanity = Collections.unmodifiableSet(profanity);
         }
 
         public static NeverSuggest of(Set<String> words) {
@@ -107,6 +113,7 @@ public final class TypingModel {
         public static NeverSuggest fromInputStream(InputStream in, String language) throws IOException {
             String lang = language == null ? "" : language.toLowerCase(Locale.ROOT);
             Set<String> set = new HashSet<>();
+            Set<String> swear = new HashSet<>();
             try (BufferedReader br = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
                 String line;
                 boolean first = true;
@@ -121,6 +128,7 @@ public final class TypingModel {
                     if (trimmed.isEmpty() || trimmed.charAt(0) == '#') continue;
                     int tab = trimmed.indexOf('\t');
                     String word;
+                    boolean optional = false;
                     if (tab >= 0) {
                         String col0 = trimmed.substring(0, tab).trim().toLowerCase(Locale.ROOT);
                         if ("*".equals(col0) || "ru".equals(col0) || "en".equals(col0)
@@ -128,6 +136,7 @@ public final class TypingModel {
                             if (!"*".equals(col0) && !lang.isEmpty() && !lang.equals(col0)) continue;
                             int tab2 = trimmed.indexOf('\t', tab + 1);
                             if (tab2 >= 0) {
+                                optional = "swear".equals(trimmed.substring(tab + 1, tab2).trim());
                                 int tab3 = trimmed.indexOf('\t', tab2 + 1);
                                 word = (tab3 >= 0 ? trimmed.substring(tab2 + 1, tab3) : trimmed.substring(tab2 + 1)).trim();
                             } else {
@@ -140,11 +149,13 @@ public final class TypingModel {
                         word = trimmed;
                     }
                     if (!word.isEmpty()) {
-                        set.add(word.toLowerCase(Locale.ROOT));
+                        (optional ? swear : set).add(word.toLowerCase(Locale.ROOT));
                     }
                 }
             }
-            return new NeverSuggest(set);
+            swear.removeAll(set);
+            set.addAll(swear);
+            return new NeverSuggest(set, swear);
         }
 
         public static NeverSuggest fromBuffer(ByteBuffer buffer, String language) throws IOException {
@@ -165,6 +176,10 @@ public final class TypingModel {
 
         public boolean isBlocked(String lower) {
             return lower != null && words.contains(lower);
+        }
+
+        boolean isBlocked(String lower, boolean filterProfanity) {
+            return isBlocked(lower) && (filterProfanity || !profanity.contains(lower));
         }
 
         public int size() {
@@ -247,6 +262,7 @@ public final class TypingModel {
     private final int biOff;
     private final int blobOff;
     private final double maxUnigramCost;
+    private final double oovCost;
     final int[] commonSwipeIds;
 
     private volatile byte[] cachedSha256Prefix16;
@@ -344,10 +360,12 @@ public final class TypingModel {
         }
 
         int maxUniByte = 0;
+        int[] frequencies = new int[256];
         int[] common = new int["ru".equals(lang) ? Math.min(wc, 4096) : 0];
         int commonSize = 0;
         for (int i = 0; i < wc; i++) {
             int u = ro.get(uOff + i) & 0xFF;
+            frequencies[u]++;
             if (u > maxUniByte) maxUniByte = u;
             if (u <= 80 && commonSize < common.length) common[commonSize++] = i;
         }
@@ -373,6 +391,13 @@ public final class TypingModel {
         this.biOff = bOff;
         this.blobOff = blOff;
         this.maxUnigramCost = maxUniByte * COST_SCALE;
+        // A handful of newly observed spellings can have a single occurrence.
+        // Calibrate unknown-word edits on the 98th percentile instead of the
+        // rarest entry, without changing any individual dictionary weight.
+        int tail = wc / 50;
+        int cutoff = maxUniByte;
+        while (cutoff > 0 && tail >= frequencies[cutoff]) tail -= frequencies[cutoff--];
+        this.oovCost = Math.min(24.0, Math.max(20.0, cutoff * COST_SCALE + 4.0));
         this.validWords = null;
         this.capitals = null;
         this.neverSuggest = null;
@@ -405,6 +430,7 @@ public final class TypingModel {
         this.biOff = base.biOff;
         this.blobOff = base.blobOff;
         this.maxUnigramCost = base.maxUnigramCost;
+        this.oovCost = base.oovCost;
         this.commonSwipeIds = base.commonSwipeIds;
         this.cachedSha256Prefix16 = base.cachedSha256Prefix16;
         this.validWords = validWords;
@@ -433,6 +459,14 @@ public final class TypingModel {
         return new TypingModel(this, validWords, capitals, neverSuggest, unambiguousYo);
     }
 
+    // Change only the exclusion set. Both views use identical word IDs and costs.
+    TypingModel withoutProfanityFilter() {
+        if (neverSuggest == null || neverSuggest.profanity.isEmpty()) return this;
+        Set<String> permanent = new HashSet<>(neverSuggest.words);
+        permanent.removeAll(neverSuggest.profanity);
+        return withTables(validWords, capitals, new NeverSuggest(permanent), unambiguousYo);
+    }
+
     public boolean isRussian() { return russian; }
     public String language() { return language; }
     public int wordCount() { return wordCount; }
@@ -443,7 +477,7 @@ public final class TypingModel {
 
     /** OOV unigram cost calibrated against this model's vocabulary scale. */
     public double oovUnigramCost() {
-        return Math.min(24.0, Math.max(20.0, maxUnigramCost + 4.0));
+        return oovCost;
     }
 
     public CompactValidWords validWords() { return validWords; }

@@ -28,6 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import taboo_filter
+import spoken_frequency
 
 DICT_DIR = ROOT / "app/src/main/assets/dictionaries"
 OUT_DIR = ROOT / "app/src/main/assets/typing"
@@ -41,6 +42,7 @@ EYO_BASE = (
 )
 
 SOURCES = {
+    **spoken_frequency.SOURCES,
     "rus_sentences.tsv.bz2": (
         "https://downloads.tatoeba.org/exports/per_language/rus/rus_sentences.tsv.bz2",
         "217c6483d243b99b076c36f2dbbd4f9b879ae4a73b8ccfe4b93bf377c1d01ffc",
@@ -155,8 +157,8 @@ TATOEBA_ARTIFACTS = {
 }
 
 # Binary model budgets
-HEXTM_MAX_WORDS = {"ru": 160_000, "en": 120_000}
-HEXTM_MAX_BYTES = {"ru": 4_000_000, "en": 3_400_000}
+HEXTM_CORE_WORDS = {"ru": 160_000, "en": 120_000}
+HEXTM_MAX_BYTES = {"ru": 4_100_000, "en": 3_500_000}
 HXTR_MAX_TRIGRAMS = {"ru": 300_000, "en": 220_000}
 VALIDB_MAX_BYTES = {"ru": 2_450_000, "en": 1_200_000}
 VALIDB_MAX_WORDS = {"ru": 850_000, "en": 250_000}
@@ -176,8 +178,6 @@ HELDOUT_ALLOWED_CHARS = {
     "ru": re.compile(r"^[А-Яа-яЁё ,.;:!?—–\-«»\"()…]+$"),
     "en": re.compile(r"^[A-Za-z ,.;:!?—–\-'\"()…]+$"),
 }
-
-# Offensive word filter delegated to scripts/taboo_filter.py (unified across all builders)
 
 # Common English apostrophe-dropped forms and broken contraction stems that must never block autocorrect
 EN_BROKEN_CONTRACTIONS = frozenset({
@@ -494,7 +494,7 @@ def iter_corpus(source_dir: Path, lang: str, corpus_name: str, excluded_keys: se
         yield text
 
 
-def carve_heldout(source_dir: Path, lang: str, blocked_en: set[str]) -> tuple[bytes, set[str], int]:
+def carve_heldout(source_dir: Path, lang: str) -> tuple[bytes, set[str], int]:
     """Deterministically carve 2,000 clean Tatoeba sentences BEFORE n-gram counting."""
     path = source_dir / CORPORA[lang]["tatoeba"]
     word_re = WORD[lang].fullmatch
@@ -522,7 +522,7 @@ def carve_heldout(source_dir: Path, lang: str, blocked_en: set[str]) -> tuple[by
             for _, tok in tokens(text):
                 if tok[0].isalpha():
                     low = norm(tok)
-                    if not word_re(low) or taboo(low, lang, blocked_en):
+                    if not word_re(low):
                         ok = False
                         break
                     words.append(low)
@@ -554,7 +554,7 @@ def carve_heldout(source_dir: Path, lang: str, blocked_en: set[str]) -> tuple[by
 
 
 def carve_modern_heldout(
-    source_dir: Path, lang: str, blocked_en: set[str], already_excluded: set[str]
+    source_dir: Path, lang: str, already_excluded: set[str]
 ) -> tuple[bytes, set[str], int]:
     """Deterministically carve 2,000 clean modern 2023-2025 sentences from DHPLT + HPLT3 ID."""
     word_re = WORD[lang].fullmatch
@@ -580,7 +580,7 @@ def carve_modern_heldout(
             for _, tok in tokens(text):
                 if tok[0].isalpha():
                     low = norm(tok)
-                    if not word_re(low) or taboo(low, lang, blocked_en):
+                    if not word_re(low):
                         ok = False
                         break
                     words.append(low)
@@ -970,15 +970,15 @@ def select_hextm_vocab(
     curated_core: dict[str, tuple[str, int]],
     aosp_dict: dict[str, int],
     freq_dict: dict[str, int],
-    never_suggest: set[str],
+    recovered: set[str],
     ru_yo: dict[str, str],
     char_to_code: dict[str, int],
 ) -> tuple[list[str], dict[str, int], list[float], list[int]]:
-    max_words = HEXTM_MAX_WORDS[lang]
+    max_words = HEXTM_CORE_WORDS[lang]
     scored: dict[str, float] = {}
 
     for w, wt in uni_weighted.items():
-        if w in never_suggest or w in valid_only:
+        if w in valid_only:
             continue
         if not all(c in char_to_code for c in w):
             continue
@@ -988,7 +988,7 @@ def select_hextm_vocab(
     # Guarantee curated core / brand / colloquial modern lemmas (2024-2026) get a clean slot in hextm
     # even if they emerged too recently to have high counts in 2024 web crawls.
     for w, (tier, is_lemma) in curated_core.items():
-        if w in never_suggest or w in valid_only:
+        if w in valid_only:
             continue
         if not (1 <= len(w) <= 36) or not all(c in char_to_code for c in w):
             continue
@@ -1007,8 +1007,6 @@ def select_hextm_vocab(
     # Ensure both plain and yo forms of attested unambiguous RU ё words are present
     if lang == "ru":
         for plain, yo_form in ru_yo.items():
-            if plain in never_suggest or yo_form in never_suggest:
-                continue
             if plain in scored and yo_form not in scored:
                 scored[yo_form] = max(0.05, scored[plain] * 0.25)
             elif yo_form in scored and plain not in scored:
@@ -1021,7 +1019,7 @@ def select_hextm_vocab(
         for src in (freq_dict, aosp_dict):
             max_f = max(src.values()) if src else 1
             for w, f in src.items():
-                if w in scored or w in never_suggest or w in valid_only:
+                if w in scored or w in valid_only:
                     continue
                 if w in RU_HYPHEN_DROPPED or w in RU_TYPO_TRAPS:
                     continue
@@ -1033,7 +1031,7 @@ def select_hextm_vocab(
     else:
         max_f = max(aosp_dict.values()) if aosp_dict else 1
         for w, f in aosp_dict.items():
-            if w in scored or w in never_suggest or w in valid_only:
+            if w in scored or w in valid_only:
                 continue
             if w in EN_BROKEN_CONTRACTIONS or w in EN_CONTRACTIONS_STRIPPED or w in EN_TYPO_TRAPS:
                 continue
@@ -1043,8 +1041,11 @@ def select_hextm_vocab(
                 continue
             scored[w] = fallback_top * (0.1 + 0.9 * (f / max_f))
 
-    # Select top max_words by score
-    top_items = sorted(scored.items(), key=lambda kv: (-kv[1], kv[0]))[:max_words]
+    # Keep attested restorations even below the ordinary pruning threshold.
+    # They retain their measured probability, including for single observations.
+    ordered = sorted(scored.items(), key=lambda kv: (-kv[1], kv[0]))
+    top_items = ordered[:max_words]
+    top_items.extend(item for item in ordered[max_words:] if item[0] in recovered)
     # Sort strictly by encoded byte sequence
     encoded_items = [
         (bytes(char_to_code[c] for c in w), w, wt)
@@ -1515,13 +1516,12 @@ def build_capitals(
     cap_lower: collections.Counter,
     cap_allcaps: collections.Counter,
     cap_mixed: collections.Counter,
-    never_suggest: set[str],
     modern_caps: dict[str, int],
 ) -> tuple[bytes, int]:
     fn_words = FUNCTION_WORDS[lang]
     entries: dict[str, int] = {}
     for w in vocab_set:
-        if w in fn_words or w in never_suggest:
+        if w in fn_words:
             continue
         t = cap_title[w]
         lo = cap_lower[w]
@@ -1536,7 +1536,7 @@ def build_capitals(
         if pct >= 50:
             entries[w] = pct
     for w, pct in modern_caps.items():
-        if w in vocab_set and w not in fn_words and w not in never_suggest:
+        if w in vocab_set and w not in fn_words:
             if cap_mixed[w] > cap_title[w]:
                 continue
             entries[w] = max(entries.get(w, 0), min(100, max(50, pct)))
@@ -1581,11 +1581,16 @@ def build_never_suggest(
         if en_word_re(w) and taboo(w, "en", blocked_en):
             en_bad.add(w)
 
+    en_bad.update(taboo_filter.EN_SWEAR_FORMS)
+    # Keep the vocabulary recovered from the old builders independent of
+    # additions to the runtime mask. No word is dropped from the model here.
+    historical = {"ru": ru_bad, "en": en_bad}
     out = bytearray()
-    for lang, words in (("en", en_bad), ("ru", ru_bad)):
+    for lang, candidates in (("en", en_candidates), ("ru", ru_candidates)):
+        words = historical[lang] | {w for w in candidates if taboo_filter.extra_runtime_label(w, lang)}
         for w in sorted(words, key=lambda s: s.encode("utf-8")):
             out.extend(f"{lang}\tswear\t{w}\n".encode("utf-8"))
-    return bytes(out), {"ru": ru_bad, "en": en_bad}
+    return bytes(out), historical
 
 
 # ------------------------ 100% Round-Trip Binary Verifiers ------------------------
@@ -1855,17 +1860,24 @@ def main() -> None:
     }
     modern_pools = {lang: load_modern_build_files(args.source_dir, lang) for lang in ("ru", "en")}
 
-    # Step 1: Carve BOTH classic Tatoeba held-out AND Modern 2023-2025 held-out BEFORE counting any n-grams
+    # Keep the checked-in evaluation split stable when lexical policies change.
+    # Only a new corpus without fixtures needs to carve a fresh split.
     heldout_keys: dict[str, set[str]] = {}
     heldout_outputs: dict[Path, bytes] = {}
     for lang in ("ru", "en"):
-        gz_bytes, keys, count = carve_heldout(args.source_dir, lang, blocked_en)
-        heldout_outputs[GATE_DIR / f"{lang}-heldout.tsv.gz"] = gz_bytes
-        print(f"heldout {lang}: {count} Tatoeba sentences carved ({len(gz_bytes)} bytes)", file=sys.stderr, flush=True)
-        mod_gz, mod_keys, mod_count = carve_modern_heldout(args.source_dir, lang, blocked_en, keys)
-        heldout_outputs[GATE_DIR / f"{lang}-modern-heldout.tsv.gz"] = mod_gz
-        print(f"modern-heldout {lang}: {mod_count} 2023-2025 sentences carved ({len(mod_gz)} bytes)", file=sys.stderr, flush=True)
-        heldout_keys[lang] = keys | mod_keys
+        heldout_keys[lang] = set()
+        for split in ("heldout", "modern-heldout"):
+            path = GATE_DIR / f"{lang}-{split}.tsv.gz"
+            if path.exists():
+                with gzip.open(path, "rt", encoding="utf-8") as lines:
+                    keys = {dedup_key(line.split("\t", 1)[1]) for line in lines}
+            else:
+                data, keys, _ = (carve_heldout(args.source_dir, lang) if split == "heldout"
+                                 else carve_modern_heldout(args.source_dir, lang, heldout_keys[lang]))
+                heldout_outputs[path] = data
+            if len(keys) != HELDOUT_COUNT or keys & heldout_keys[lang]:
+                raise ValueError(f"Invalid evaluation split: {path}")
+            heldout_keys[lang].update(keys)
 
     # Step 2: Pass 1 unigrams + capitalization stats for both languages
     p1 = {}
@@ -1875,7 +1887,7 @@ def main() -> None:
     # Step 3: Build never-suggest.tsv from full RU/EN word universes
     ru_universe = set(p1["ru"][0].keys()) | set(repo_aosp["ru"]) | set(repo_freq["ru"]) | set(repo_modern["ru"]) | ru_words_all
     en_universe = set(p1["en"][0].keys()) | set(repo_aosp["en"]) | set(repo_freq["en"]) | set(repo_modern["en"]) | blocked_en
-    never_suggest_bytes, never_suggest_sets = build_never_suggest(ru_universe, en_universe, blocked_en)
+    never_suggest_bytes, historical = build_never_suggest(ru_universe, en_universe, blocked_en)
     del ru_universe, en_universe
 
     # Step 4: Build clean reference dicts for vocab gating (modern Wiktionary/ESDB/cspell/curated included, valid_only excluded)
@@ -1895,13 +1907,37 @@ def main() -> None:
     }
     summary_lines = [
         f"ru.yo: {len(ru_yo_map)} entries, {len(ru_yo_bytes):,} bytes",
-        f"never-suggest.tsv: ru={len(never_suggest_sets['ru'])}, en={len(never_suggest_sets['en'])}, {len(never_suggest_bytes):,} bytes",
+        f"never-suggest.tsv: {len(never_suggest_bytes.splitlines()):,} rules, {len(never_suggest_bytes):,} bytes",
     ]
 
     # Step 5: Per-language HXTM v3, HXTR v1, HXVB v1, .capitals + 100% round-trip verification
     for lang in ("ru", "en"):
         uni_raw, uni_edited, uni_non_tatoeba, uni_weighted, cap_title, cap_lower, cap_allcaps, cap_mixed, corpus_scales = p1[lang]
         modern_clean, valid_only, curated_core, modern_caps = modern_pools[lang]
+        # Backfill missing dictionary priors. Keep the existing six-corpus
+        # calibration for spellings with an ordinary LatinIME frequency.
+        spoken, total = spoken_frequency.load(args.source_dir, lang)
+        scale = 1e7 / total
+        recovered = set()
+        # The old suppression list also identifies gaps in the source vocabulary.
+        # Require a dictionary witness or repeat usage. Retain the spelling, not
+        # a forced score. The probability below is independent of the label.
+        for word in historical[lang]:
+            occurrences = spoken.get(word, 0) + uni_raw[word]
+            if occurrences >= 2 or (occurrences and word in clean_dict[lang]):
+                clean_dict[lang].add(word)
+                recovered.add(word)
+        for word in clean_dict[lang]:
+            legacy = repo_aosp[lang].get(word)
+            count = spoken.get(word, 0)
+            if legacy == 1 and (count or uni_raw[word]):
+                recovered.add(word)
+            elif legacy is None and count >= 50 and word in repo_modern[lang]:
+                recovered.add(word)
+            sparse = legacy in (None, 1) if word in uni_raw else word in recovered
+            if count and sparse:
+                uni_weighted[word] += scale * count
+        del spoken
         alpha_table, char_to_code, _ = build_alphabet(lang)
         vocab, word_idx, uni_probs, uni_costs = select_hextm_vocab(
             lang,
@@ -1914,7 +1950,7 @@ def main() -> None:
             curated_core,
             repo_aosp[lang],
             repo_freq[lang],
-            never_suggest_sets[lang],
+            recovered,
             ru_yo_map if lang == "ru" else {},
             char_to_code,
         )
@@ -1967,7 +2003,7 @@ def main() -> None:
 
         # .capitals
         cap_bytes, cap_count = build_capitals(
-            lang, set(vocab), cap_title, cap_lower, cap_allcaps, cap_mixed, never_suggest_sets[lang], modern_caps
+            lang, set(vocab), cap_title, cap_lower, cap_allcaps, cap_mixed, modern_caps
         )
 
         typing_outputs[f"{lang}.hextm"] = hextm_bytes

@@ -14,6 +14,7 @@ final class SwipePrefs {
     private static final String SWIPE = "glide_typing";
     private static final String SPACE_SWIPE_LANGUAGE = "space_swipe_language";
     static final String NEXT_WORD_SUGGESTIONS = "next_word_suggestions";
+    static final String PROFANITY_FILTER = "profanity_filter";
     static final String WORD_PERSONALIZATION = "word_personalization";
     static final String CLIPBOARD_SINCE = "clipboard_enabled_since";
     static final String CLIPBOARD_HOURS = "clipboard_hours";
@@ -114,6 +115,8 @@ final class SwipePrefs {
     }
 
     static void nextWordSuggestions(Context c, boolean value) { prefs(c).edit().putBoolean(NEXT_WORD_SUGGESTIONS,value).apply(); }
+    static boolean profanityFilter(Context c) { return prefs(c).getBoolean(PROFANITY_FILTER, true); }
+    static void profanityFilter(Context c, boolean value) { prefs(c).edit().putBoolean(PROFANITY_FILTER, value).apply(); }
     static boolean wordPersonalization(Context c) { return prefs(c).getBoolean(WORD_PERSONALIZATION, false); }
     static void wordPersonalization(Context c, boolean value) { prefs(c).edit().putBoolean(WORD_PERSONALIZATION, value).apply(); }
     static long clipboardSince(Context c) { return prefs(c).getLong(CLIPBOARD_SINCE, 0); }

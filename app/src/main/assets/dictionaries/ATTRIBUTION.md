@@ -9,7 +9,10 @@ The separate en.txt / ru.txt frequency lists are unmodified FrequencyWords data 
 hermitdave, based on OpenSubtitles2018 (OPUS); licensed CC BY-SA 4.0.
 https://github.com/hermitdave/FrequencyWords/tree/525f9b560de45753a5ea01069454e72e9aa541c6/content/2018
 https://creativecommons.org/licenses/by-sa/4.0/
-The lists are separate files. During running, the app merges their candidates with the AOSP lexicon.
+The keyboard merges these lists with the AOSP lexicon. The full `ru_full.txt`
+and `en_full.txt` files from the same commit also supply observed frequencies
+for previously unrated words in the modern supplements and typing models.
+Their source hashes are in `scripts/spoken_frequency.py`.
 
 The separate `ru-modern.txt` / `en-modern.txt` modern swipe supplements are licensed under
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) and built reproducibly by
@@ -51,17 +54,20 @@ source sentences or typed user text.
   Collection*, LREC 2012).
 - Offensive-word filter: `scripts/taboo_filter.py` combining
   [LDNOOBW](https://github.com/LDNOOBW/List-of-Dirty-Naughty-Obscene-and-Otherwise-Bad-Words/tree/5faf2ba42d7b1c0977169ec3611df25a3c08eb13)
-  (CC BY 4.0) minus everyday/medical/mild modern allowlist, and the Russian pattern with false-positive guards.
+  (CC BY 4.0) with additional English inflections, an everyday/medical/mild modern allowlist,
+  and the Russian pattern with false-positive guards.
 
 Transformations: sentences were deduplicated and tokenised into lowercase word
 forms (Russian hyphenated words and English contractions kept) and boundaries
 (sentence start, comma, colon, dash). Counts were normalised per corpus and mixed
 with weights Tatoeba 0.70, DHPLT 2024_2025 1.0, HPLT 3.0 ID 0.50, Leipzig web 0.40,
-Leipzig news 2024/2025 0.45. Capitalised words inside sentences (names), hard profanity,
+Leipzig news 2024/2025 0.45. Capitalised words inside sentences (names),
 Tatoeba meta/Kabyle artifacts, hybrid `valid_only` variants, repeated words and stray
 single letters are never suggested. Kept: the most frequent 60,000 Russian and 30,000
 English one-word contexts, and up to 120,000 Russian and 80,000 English two-word contexts
 whose merged result differs from the one-word row.
+The table includes profanity. Both modes use the same stored rows.
+The runtime switch controls the exclusion of words marked `swear` in `never-suggest.tsv`.
 
 ## Offline Typing & Autocorrect Models (`app/src/main/assets/typing/`)
 
@@ -105,15 +111,21 @@ Sources (all URLs and SHA-256 digests pinned in `scripts/prepare-typing-models.p
   [Hex](https://github.com/anomalyco/hex), MIT License (see `notices/Hex-MIT-LICENSE.txt`).
 
 Transformations: corpora are deduplicated, spam-filtered, and filtered against both held-out sets,
-normalised with per-corpus weights (DHPLT 2024_2025 1.0, Tatoeba 0.70 with OOV-name skew cap,
-HPLT 3.0 ID 0.45, News 2024/2025 0.45, Wikipedia 0.35, Web 0.30), quantised to `-round(log(p) * 8)` costs,
+normalised with per-corpus weights (DHPLT 2024_2025 0.65, Tatoeba 1.05 with OOV-name skew cap,
+HPLT 3.0 ID 0.60, News 2024/2025 0.35, Wikipedia 0.25, Web 0.25), quantised to `-round(log(p) * 8)` costs,
 and entropy-pruned (`gain = c * log(p / (0.4 * backoff)) > 0`) into `HXTM` v3 (unigrams + bigrams,
 with Russian `base('й') == code('й')` and `base('ё') == code('е')`) and `HXTR` v1 (trigrams linked to
 `HXTM` by SHA-256 prefix). Valid wordsets are front-coded and raw-deflate compressed into `HXVB` v1 pages.
+Words missing a reliable LatinIME prior can use OpenSubtitles counts normalized
+to the same ten-million-token scale. Historically omitted spellings with repeated
+usage or independent dictionary confirmation may survive vocabulary pruning.
+Their rank comes from measured usage.
 
 The separate quantized word predictors `ru.context` and `en.context` are trained from the
 Tatoeba, DHPLT, HPLT and Leipzig web text above using `scripts/train-context.py` and the existing
-typing and next-word vocabularies. Distributed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+typing and next-word vocabularies. New rows were trained with the encoder and
+shared word vectors frozen to preserve the feature space of existing personal profiles.
+Distributed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 
 The Russian continuation model in typing/ru.next uses
 [ruGPT-3-small](https://huggingface.co/ai-forever/rugpt3small_based_on_gpt2/tree/a9307e696cd3c5b7f953ff4cb19d76a4d81821d5)
@@ -136,6 +148,8 @@ The optional Russian gesture model in typing/ru.swipe is trained separately
 with scripts/russian-swipe/train.py using the training portion of NeuroSwipe.
 It contains quantized weights, aggregate word frequencies and extra spellings
 derived from the existing typing and swipe dictionaries and patterns for repeated laughter.
+For unobserved spellings, both Russian swipe priors use the normalized text
+probability multiplied by the size of the respective gesture training sample.
 The dictionary portion retains the terms of its sources above.
 The APK contains no raw gesture data.
 

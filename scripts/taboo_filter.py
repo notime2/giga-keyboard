@@ -2,10 +2,11 @@
 """Shared taboo / profanity filter for ГигаКлавиатура dictionary builders.
 
 Policy ("Строгий + починка багов + Более мягкий режим"):
-- Hard profanity & slurs (RU мат / EN hard profanity) are strictly blocked from
-  suggestions, autocorrect targets, next-words, and built-in swipe.
-  (Manual typing of words present in validb is never censored, and user-added
-  personal dictionary words always work in swipe.)
+- By default, hard profanity & slurs are blocked from suggestions, autocorrect
+  targets, next-words, and built-in swipe. The keyboard can opt out of the
+  'swear' rows and use the unfiltered continuations at runtime.
+  Manual input is preserved. Suggestions from personal dictionaries follow
+  the same switch as the built-in words.
 - Fixes RU regex false positives on normal literary words:
   бляха/бляшка, всухую/вглухую/втихую/претихую, заштрихую, *-ухую/*-верхую/*-брюхую,
   сучковат*/сучков*/сучкорез*.
@@ -45,6 +46,35 @@ EN_MILD_ALLOW = frozenset({
     "penis", "vagina", "nipple", "nipples", "panties", "viagra",
     "kink", "kinky", "fetish", "lingerie",
 })
+
+
+# Additional exact forms from the first version of the switch.
+EN_SWEAR_FORMS = frozenset({
+    "assholes", "bitched", "bitching", "bitchy", "cunts",
+    "fucked", "fucker", "fuckers", "fuckings", "fucks", "fuckup", "fuckhead", "fuckboy", "fuckboys",
+    "motherfuckers", "motherfuckin", "motherfucking",
+    "bullshits", "bullshitted", "bullshitter", "bullshitters", "bullshitting",
+    "shits", "shitted", "shitting", "shitter", "shitters", "shittiest",
+    "shithead", "shitheads", "shithole", "shitload", "shitless", "shitfaced", "shitshow",
+})
+
+# These forms occur in the uncensored vocabulary even when their lemma was
+# missing from the old training set. They change only the runtime mask.
+RU_INFLECTION = re.compile(
+    r"^(?:за|на|от|вы|по|у|до|раз|при|про|об|под|из|съ|въ|долбо|недо|пере)?ъ?[её]б"
+    r"(?:ы|ов|ом|ок|он|к|ся|стись|я$|а|ё|ну)"
+)
+EN_INFLECTION = re.compile(
+    r"fuck|bitch|^assh(?:at|ead)|^cunt|^dick(?:face|head|hole|ish|less|wad|weed|ing|ed|s$)"
+    r"|^(?:bat|bull|chicken|dip|dog|dumb|gob|horse)shit"
+    r"|^shit(?:bag|bird|box|bucket|cake|e$|est|face|head|heel|house|load|tier|tiest|ty|ted|ter|ting)"
+)
+
+
+def extra_runtime_label(word: str, lang: str) -> bool:
+    if lang == "ru":
+        return bool(RU_INFLECTION.search(word))
+    return word not in EN_MILD_ALLOW and bool(EN_INFLECTION.search(word))
 
 
 def load_blocked_en(source_dir: Path) -> set[str]:

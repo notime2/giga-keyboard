@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build app/src/main/assets/dictionaries/next-words.bin from pinned open corpora (Variant C).
+"""Build an unfiltered next-words.bin from pinned open corpora.
 
 Model: per-language bigram and trigram continuation tables (top 3), mixed from
 Tatoeba (with OOV-name guard), DHPLT 2024_2025 (CC0), HPLT 3.0 Interactive Discussion
@@ -15,8 +15,6 @@ import argparse, bz2, collections, gzip, hashlib, io, json, re, struct, subproce
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import taboo_filter
 
 ASSET = ROOT / "app/src/main/assets/dictionaries/next-words.bin"
 MAGIC = 0x474E5732  # "GNW2"
@@ -62,11 +60,6 @@ SOURCES = {
     "modern/hplt3-id-en.txt.gz": (
         None,
         "9f4f39a1656f406d252365a8efc757a495a0ab6c2b1b2b2e67ed061bb6b60673",
-    ),
-    "ldnoobw-en.txt": (
-        "https://raw.githubusercontent.com/LDNOOBW/List-of-Dirty-Naughty-Obscene-and-Otherwise-Bad-Words/"
-        "5faf2ba42d7b1c0977169ec3611df25a3c08eb13/en",
-        "af851ecef1d5f212caba17339b12ac39cc2fef7d78c74876f67237644fcee8bd",
     ),
 }
 CORPORA = {
@@ -175,12 +168,6 @@ def events(text, lang):
             prev_word = False
             if tok in SKIP: continue
             hist.append(BOUNDARY.get(tok, X))
-
-
-def taboo(word, lang, blocked):
-    if word in TATOEBA_ARTIFACTS[lang]:
-        return True
-    return taboo_filter.is_taboo(word, lang, blocked)
 
 
 def sha256(path):
@@ -329,14 +316,16 @@ def count(lang, corpora):
     return c2, c3
 
 
-def build(lang, c2, c3, blocked, budget=None, valid_only=None):
+def build(lang, c2, c3, budget=None, valid_only=None):
     max2, max3 = budget or BUDGET[lang]
     vo = valid_only or set()
+    def excluded(word):
+        return word in vo or word in TATOEBA_ARTIFACTS[lang]
     def ok(word, ctx_last):
-        if word == ctx_last or word in vo or taboo(word, lang, blocked): return False
+        if word == ctx_last or excluded(word): return False
         return len(word) > 1 or word in SINGLE[lang]
     def bad_ctx(ctx):
-        return any(t not in (START, ",", ":", "—") and (t in vo or taboo(t, lang, blocked)) for t in ctx)
+        return any(t not in (START, ",", ":", "—") and excluded(t) for t in ctx)
     def ranked(ctx, cnt, minc):
         total = sum(cnt.values())
         return total, [(w, c / total) for w, c in cnt.most_common() if ok(w, ctx[-1]) and c >= minc][:K]
@@ -404,10 +393,6 @@ def encode(tables):
     return bytes(out)
 
 
-def blocked_words(directory):
-    return taboo_filter.load_blocked_en(directory)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("source_dir", type=Path, help="directory with the pinned source files")
@@ -424,19 +409,19 @@ def main():
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 urllib.request.urlretrieve(url, dest)
     verify(args.source_dir)
-    blocked = blocked_words(args.source_dir)
     tables = {}
     for lang in CORPORA:
         vo = load_valid_only(args.source_dir, lang)
         c2, c3 = count(lang, {n: corpus(args.source_dir, lang, n) for n in CORPORA[lang]})
-        tables[lang] = build(lang, c2, c3, blocked, valid_only=vo)
+        tables[lang] = build(lang, c2, c3, valid_only=vo)
+        del c2, c3
         print(f"{lang}: {len(tables[lang][0])} bigram, {len(tables[lang][1])} trigram contexts", file=sys.stderr)
-    data = encode(tables)
     if args.dump:
         with open(args.dump, "w", encoding="utf-8") as f:
             for lang, (bi, tri) in tables.items():
                 for c, w in sorted(bi.items()): f.write("\t".join([lang, c, "", *(shown(x, lang) for x in w)]) + "\n")
                 for c, w in sorted(tri.items()): f.write("\t".join([lang, *c, *(shown(x, lang) for x in w)]) + "\n")
+    data = encode(tables)
     if args.check:
         if not ASSET.exists() or ASSET.read_bytes() != data: raise SystemExit("next-words.bin does not match the sources")
     else:

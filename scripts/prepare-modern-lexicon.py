@@ -33,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import modern_morph
+import spoken_frequency
 import taboo_filter
 
 DICT_DIR = ROOT / "app/src/main/assets/dictionaries"
@@ -49,16 +50,14 @@ TOKEN_RE = {
 ACCENT_RE = re.compile(r"[\u0300\u0301\u0302\u0308]")
 REPEATED3_RE = re.compile(r"(.)\1\1")
 
-# Exclude archaic/obsolete/non-word/offensive/slur Wiktionary entries
+# Exclude archaic/obsolete/non-word Wiktionary entries
 BAD_WIKT_TAGS = frozenset({
     "archaic", "obsolete", "dated", "historical", "pre-1918", "misspelling",
     "table-tags", "inflection-template", "romanization", "error-unknown-tag",
     "letter", "symbol", "punctuation", "character", "proverb", "phrase",
-    "offensive", "slur", "ethnic-slur", "vulgar", "derogatory", "taboo",
 })
 BAD_ENTRY_TAGS = frozenset({
     "archaic", "obsolete", "misspelling", "pre-1918",
-    "offensive", "slur", "ethnic-slur", "vulgar", "derogatory", "taboo",
 })
 
 # Document-level SEO spam filter for web crawls (casino, betting, darknet, pharma spam)
@@ -269,17 +268,13 @@ def parse_kaikki_ru(path: Path) -> tuple[set[str], set[str], set[str]]:
                 rejected_lemmas.add(low)
                 continue
 
-            # Check sense tags for obsolete/archaic/misspelling/slur/offensive entries
+            # Check sense tags for obsolete/archaic/misspelling entries
             senses = obj.get("senses") or []
             entry_tags = set(obj.get("tags") or [])
             if entry_tags & BAD_ENTRY_TAGS:
                 rejected_lemmas.add(low)
                 continue
             if senses:
-                has_offensive = any(set(s.get("tags") or []) & {"offensive", "slur", "ethnic-slur", "vulgar"} for s in senses)
-                if has_offensive:
-                    rejected_lemmas.add(low)
-                    continue
                 good_senses = [s for s in senses if not (set(s.get("tags") or []) & BAD_ENTRY_TAGS)]
                 if not good_senses:
                     rejected_lemmas.add(low)
@@ -384,10 +379,6 @@ def parse_kaikki_en(path: Path) -> tuple[set[str], set[str], set[str]]:
                 rejected_lemmas.add(low)
                 continue
             if senses:
-                has_offensive = any(set(s.get("tags") or []) & {"offensive", "slur", "ethnic-slur", "vulgar"} for s in senses)
-                if has_offensive:
-                    rejected_lemmas.add(low)
-                    continue
                 good_senses = [s for s in senses if not (set(s.get("tags") or []) & BAD_ENTRY_TAGS)]
                 if not good_senses:
                     rejected_lemmas.add(low)
@@ -547,7 +538,7 @@ def count_modern_corpora(source_dir: Path, lang: str) -> tuple[collections.Count
     spam_doc_re = DOC_SPAM_RE[lang]
     if dhplt_path.exists():
         print(f"  Streaming DHPLT {dhplt_path.name} (up to {max_docs:,} clean non-spam docs) ...", file=sys.stderr, flush=True)
-        proc = subprocess.Popen(["zstd", "-dc", str(dhplt_path)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen(["zstd", "-dc", str(dhplt_path.resolve())], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         kept = 0
         skipped_spam = 0
         for raw_line in proc.stdout:
@@ -577,6 +568,8 @@ def count_modern_corpora(source_dir: Path, lang: str) -> tuple[collections.Count
                 break
         proc.terminate()
         proc.wait()
+        if kept != max_docs:
+            raise ValueError(f"Incomplete DHPLT sample: {kept}/{max_docs}")
         print(
             f"    DHPLT {lang}: {kept:,} clean docs (skipped {skipped_spam:,} SEO/spam docs), {total_tokens:,} tokens, {len(tf):,} unique",
             file=sys.stderr, flush=True,
@@ -650,7 +643,7 @@ def calibrate_scale(lang: str, existing_swipe: dict[str, int], tf: collections.C
     return scale
 
 
-def build_language(source_dir: Path, build_dir: Path, lang: str, blocked_en: set[str]) -> None:
+def build_language(source_dir: Path, build_dir: Path, lang: str) -> None:
     print(f"\n=== Building Modern Lexicon for {lang.upper()} ===", file=sys.stderr, flush=True)
     alpha_re = RU_ALPHA_RE if lang == "ru" else EN_ALPHA_RE
     traps = RU_BLOCKED_TRAPS if lang == "ru" else EN_BLOCKED_TRAPS
@@ -658,9 +651,9 @@ def build_language(source_dir: Path, build_dir: Path, lang: str, blocked_en: set
 
     # Existing swipe dictionaries
     aosp = load_existing_swipe(DICT_DIR / f"{lang}-aosp.txt")
-    freq32 = load_existing_swipe(DICT_DIR / f"{lang}.txt", 32_000)
+    spoken = load_existing_swipe(DICT_DIR / f"{lang}.txt", 32_000)
     existing_swipe = dict(aosp)
-    for w, wt in freq32.items():
+    for w, wt in spoken.items():
         if wt > existing_swipe.get(w, 0):
             existing_swipe[w] = wt
 
@@ -683,13 +676,12 @@ def build_language(source_dir: Path, build_dir: Path, lang: str, blocked_en: set
     clean_pool = (wikt_all | extra_all | set(cur_form_tier.keys()) | wiki_brands) - valid_only - traps - spam
     clean_pool = {
         w for w in clean_pool
-        if not taboo_filter.is_taboo(w, lang, blocked_en)
-        and (w in cur_form_tier or not REPEATED3_RE.search(w))
+        if w in cur_form_tier or not REPEATED3_RE.search(w)
     }
 
     # Select entries for {ru,en}-modern.txt (swipe + suppresses '+ слово')
     # Policy:
-    # - NEVER include valid_only, taboo, traps, or spam
+    # - NEVER include valid_only, traps, or spam
     # - Curated core/brand: calibrated weight (floor 900 lemma / 220 inflected, cap 40,000)
     # - Curated colloquial: moderate calibrated weight (floor 280 lemma / 90 inflected, cap 3,500)
     # - Auto modern (Wiktionary / ESDB / cspell / Wikimedia): only if missing from existing swipe OR severely underweighted (<=10)
@@ -711,8 +703,6 @@ def build_language(source_dir: Path, build_dir: Path, lang: str, blocked_en: set
     # 1. All curated core / brand / colloquial forms (guaranteed swipeable!)
     for w, tier in cur_form_tier.items():
         if not alpha_re.match(w):
-            continue
-        if taboo_filter.is_taboo(w, lang, blocked_en):
             continue
         pm = tf[w] * 1e6 / total_tokens
         cal = pm * scale
@@ -759,6 +749,32 @@ def build_language(source_dir: Path, build_dir: Path, lang: str, blocked_en: set
     for wt, _, w in auto_candidates[:remaining]:
         swipe_weights[w] = wt
 
+    # Recover zero-frequency entries regardless of their subject. Keep observed
+    # subtitle counts in the same units as the existing conversational list.
+    # For spellings absent there, use the calibrated modern corpus frequency.
+    full, _ = spoken_frequency.load(source_dir, lang)
+    for w, old in aosp.items():
+        if old != 1 or w in valid_only or w in traps or w in spam:
+            continue
+        weight = full.get(w, 0)
+        if weight <= 1 and df[w] >= 2:
+            weight = apply_caps(w, tf[w] * 1e6 / total_tokens * scale, "auto")
+        if weight > existing_swipe[w]:
+            swipe_weights[w] = max(weight, swipe_weights.get(w, 0))
+    for w, count in full.items():
+        if count >= 50 and w not in existing_swipe and alpha_re.fullmatch(w) and w in clean_pool:
+            swipe_weights[w] = max(count, swipe_weights.get(w, 0))
+
+    # Also recover sub-threshold dictionary forms previously discarded by the
+    # builders. As above, use exact subtitle counts, never a hand-assigned floor.
+    blocked_en = taboo_filter.load_blocked_en(source_dir) | taboo_filter.EN_SWEAR_FORMS
+    for w, count in full.items():
+        if (count < 2 or w in existing_swipe or w in valid_only or w in spam or w in traps
+                or not (alpha_re.fullmatch(w) or lang == "ru" and RU_WORD_RE.fullmatch(w))):
+            continue
+        if taboo_filter.is_taboo(w, lang, blocked_en):
+            swipe_weights[w] = max(count, swipe_weights.get(w, 0))
+
     # For curated unambiguous ё-words, keep plain 'е' strictly ahead of 'ё' on tie in swipe
     # so raw SwipeDecoder respects autoYo=OFF and formatSwipeWord(..., autoYo=true) restores 'ё'.
     if lang == "ru":
@@ -790,8 +806,6 @@ def build_language(source_dir: Path, build_dir: Path, lang: str, blocked_en: set
     # Curated core/brand/colloquial guaranteed-in-hextm forms (for brand-new 2025-2026 terms with low 2024 corpus counts)
     cur_core_lines = []
     for w, tier in sorted(cur_form_tier.items()):
-        if taboo_filter.is_taboo(w, lang, blocked_en):
-            continue
         is_lemma = 1 if w in cur_lemma_tier else 0
         cur_core_lines.append(f"{w}\t{tier}\t{is_lemma}\n")
     (build_dir / f"curated-core-{lang}.tsv").write_text("".join(cur_core_lines), encoding="utf-8")
@@ -799,7 +813,7 @@ def build_language(source_dir: Path, build_dir: Path, lang: str, blocked_en: set
     # Modern capitals hints (curated cap_hint=1 + strict Title-Case high-traffic Wikimedia proper brands)
     caps_out = dict(cur_caps)
     for w in wiki_title_brands:
-        if w in wikt_proper and df[w] >= 10 and not taboo_filter.is_taboo(w, lang, blocked_en):
+        if w in wikt_proper and df[w] >= 10:
             caps_out.setdefault(w, "95")
     (build_dir / f"modern-caps-{lang}.tsv").write_text(
         "".join(f"{w}\t{pct}\n" for w, pct in sorted(caps_out.items())), encoding="utf-8"
@@ -816,7 +830,7 @@ def build_language(source_dir: Path, build_dir: Path, lang: str, blocked_en: set
     for w, c in tf.items():
         if not alpha_re.match(w) or len(w) < 3 or w in cur_form_tier or w in valid_only:
             continue
-        if w in traps or w in spam or taboo_filter.is_taboo(w, lang, blocked_en):
+        if w in traps or w in spam:
             continue
         if df[w] < 25:
             continue
@@ -840,10 +854,9 @@ def main() -> None:
     parser.add_argument("source_dir", type=Path, help="directory with cached corpora & modern/ sources")
     args = parser.parse_args()
 
-    blocked_en = taboo_filter.load_blocked_en(args.source_dir)
     build_dir = args.source_dir / "modern-build"
     for lang in ("ru", "en"):
-        build_language(args.source_dir, build_dir, lang, blocked_en)
+        build_language(args.source_dir, build_dir, lang)
 
 
 if __name__ == "__main__":

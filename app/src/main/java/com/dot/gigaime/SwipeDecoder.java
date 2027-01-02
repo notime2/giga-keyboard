@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.function.ObjIntConsumer;
+import java.util.function.Predicate;
 
 final class SwipeDecoder {
     static final class Point {
@@ -284,6 +285,7 @@ final class SwipeDecoder {
     private final GestureModel.Layout layout;
     private final RussianSwipeModel.Layout russianLayout;
     private final WordTable builtInWeights;
+    private final Predicate<String> fallbackFilter;
     private volatile CustomSnapshot custom = new CustomSnapshot(WordTable.EMPTY, null, WordTable.EMPTY, null);
     private Set<String> cachedSet;
     private WordTable cachedSetTable = WordTable.EMPTY;
@@ -294,6 +296,7 @@ final class SwipeDecoder {
         this.search = null;
         this.layout = null;
         this.russianLayout = null;
+        this.fallbackFilter = null;
         WordTable.Builder wb = new WordTable.Builder(entries.size());
         this.baseIndex = BucketIndex.fromEntries(geom, entries, wb);
         this.builtInWeights = wb.build();
@@ -304,7 +307,12 @@ final class SwipeDecoder {
     }
 
     SwipeDecoder(WordTable builtIn, Map<Character, Point> keys, GestureModel gesture) {
+        this(builtIn, keys, gesture, null);
+    }
+
+    SwipeDecoder(WordTable builtIn, Map<Character, Point> keys, GestureModel gesture, Predicate<String> fallbackFilter) {
         this.geom = new KeyGeometry(keys);
+        this.fallbackFilter = fallbackFilter;
         this.gesture = gesture;
         this.layout = gesture == null ? null : new GestureModel.Layout(geom.keyX, geom.keyY, geom.russian);
         this.russianLayout = gesture != null && gesture.russian != null && geom.russian
@@ -388,8 +396,10 @@ final class SwipeDecoder {
         words.putAll(original);
         boolean ru = model.isRussian();
         for (int id = 0; id < model.wordCount() && words.size() < WordLexicon.CAP; id++) {
-            if (model.length(id) < 6 || model.isBlocked(id)) continue;
+            if (model.length(id) < 6) continue;
             String word = model.text(id);
+            // Both settings share the swipe index. Filter switchable entries at ranking time.
+            if (model.isBlocked(id) && model.neverSuggest().isBlocked(word, false)) continue;
             if (original.contains(word) || WordLexicon.normalize(word, ru) == null) continue;
             int weight = (int) Math.round(Math.exp(Math.min(7, 16 - model.unigramCost(id))));
             words.putMax(word, Math.max(1, weight));
@@ -620,7 +630,7 @@ final class SwipeDecoder {
         for (Match m : shortlist) {
             String word = m.word();
             boolean isCustom = m.index != baseIndex;
-            if (model != null && !isCustom && model.isBlocked(word)) continue;
+            if (model != null ? model.isBlocked(word) : fallbackFilter != null && fallbackFilter.test(word)) continue;
             if (!isCustom && model != null && geom.russian && unsupportedYoVariant(word, model, snap)) continue;
             int wIdx = model != null && (prev1Idx >= 0 || blend > 0) ? model.indexOf(word) : -1;
             double uni = wIdx >= 0 ? model.unigramCost(wIdx) : isCustom ? 10 : 16;
